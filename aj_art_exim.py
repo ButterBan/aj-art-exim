@@ -140,6 +140,478 @@ def midi_note_name(midi):
     return f"{_NOTE_NAMES[m % 12]}{m // 12 - 1}"
 
 
+INSTRUMENT_CATALOG = {'70391': {'name': 'Simple Piano',
+           'localization_def_id': '70592',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/Piano',
+           'asset_path': 'Audio/Sequencers/Seq_Piano',
+           'prefab_asset': 'Seq_Piano',
+           'bundle_name': 'osx_audio_sequencers_seq_piano',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'Piano',
+           'mixer_groups': [],
+           'default_unlocked': True,
+           'unlock': None,
+           'is_test': False,
+           'gm_program': 0,
+           'gm_program_name': 'Acoustic Grand Piano',
+           'keyzones': []},
+ '70465': {'name': 'Drum Kit',
+           'localization_def_id': '70593',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/DrumKit1',
+           'asset_path': 'Audio/Sequencers/Seq_DrumKit1',
+           'prefab_asset': 'Seq_DrumKit1',
+           'bundle_name': 'osx_audio_sequencers_seq_drumkit1',
+           'engine': 'sampler',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': None,
+           'mixer_groups': ['Kick', 'Snare', 'Toms', 'Miscellaneous', 'Cymbals'],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '70562', 'uservar_def_id': '70542', 'uservar_bit': 2},
+           'is_test': False,
+           'gm_program': None,
+           'gm_program_name': 'GM Percussion (channel 10)',
+           'keyzones': [{'min_key': 0,
+                         'max_key': 60,
+                         'root_key': 60,
+                         'clip_name': 'DrumKit01_BD',
+                         'group': 'Kick '},
+                        {'min_key': 61,
+                         'max_key': 61,
+                         'root_key': 61,
+                         'clip_name': 'DrumKit01_SD',
+                         'group': 'Snare'},
+                        {'min_key': 62,
+                         'max_key': 62,
+                         'root_key': 62,
+                         'clip_name': 'DrumKit01_HT',
+                         'group': 'Snare'},
+                        {'min_key': 63,
+                         'max_key': 63,
+                         'root_key': 63,
+                         'clip_name': 'DrumKit01_MT',
+                         'group': 'Toms'},
+                        {'min_key': 64,
+                         'max_key': 64,
+                         'root_key': 64,
+                         'clip_name': 'DrumKit01_LT',
+                         'group': 'Toms'},
+                        {'min_key': 65,
+                         'max_key': 65,
+                         'root_key': 65,
+                         'clip_name': 'DrumKit01_CP',
+                         'group': 'Miscellaneous'},
+                        {'min_key': 66,
+                         'max_key': 66,
+                         'root_key': 66,
+                         'clip_name': 'DrumKit01_RS',
+                         'group': 'Miscellaneous'},
+                        {'min_key': 67,
+                         'max_key': 67,
+                         'root_key': 67,
+                         'clip_name': 'DrumKit01_CB',
+                         'group': 'Miscellaneous'},
+                        {'min_key': 68,
+                         'max_key': 68,
+                         'root_key': 68,
+                         'clip_name': 'DrumKit01_CH',
+                         'group': 'Cymbals'},
+                        {'min_key': 69,
+                         'max_key': 69,
+                         'root_key': 69,
+                         'clip_name': 'DrumKit01_OH',
+                         'group': 'Cymbals'},
+                        {'min_key': 70,
+                         'max_key': 70,
+                         'root_key': 70,
+                         'clip_name': 'DrumKit01_RC',
+                         'group': 'Cymbals'},
+                        {'min_key': 71,
+                         'max_key': 126,
+                         'root_key': 71,
+                         'clip_name': 'DrumKit01_CC',
+                         'group': 'Cymbals'}]},
+ '70466': {'name': 'Chip Synth',
+           'localization_def_id': '70594',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/ChipSynth',
+           'asset_path': 'Audio/Sequencers/Seq_ChipSynth',
+           'prefab_asset': 'Seq_ChipSynth',
+           'bundle_name': 'osx_audio_sequencers_seq_chipsynth',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'ChipSynth',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '70561', 'uservar_def_id': '70542', 'uservar_bit': 1},
+           'is_test': False,
+           'gm_program': 80,
+           'gm_program_name': 'Lead 1 (Square)',
+           'keyzones': []},
+ '70467': {'name': 'Bass',
+           'localization_def_id': '70591',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/Bass',
+           'asset_path': 'Audio/Sequencers/Seq_Bass',
+           'prefab_asset': 'Seq_Bass',
+           'bundle_name': 'osx_audio_sequencers_seq_bass',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'Bass',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '70560', 'uservar_def_id': '70542', 'uservar_bit': 0},
+           'is_test': False,
+           'gm_program': 38,
+           'gm_program_name': 'Synth Bass 1',
+           'keyzones': []},
+ '70470': {'name': 'Test (unlisted test patch)',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/Test',
+           'asset_path': 'Audio/Sequencers/Test',
+           'prefab_asset': 'Test',
+           'engine': 'unknown',
+           'is_test': True,
+           'gm_program': 0,
+           'gm_program_name': 'Acoustic Grand Piano',
+           'keyzones': []},
+ '75398': {'name': 'Grand Piano',
+           'localization_def_id': '75397',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/GrandPiano',
+           'asset_path': 'Audio/Sequencers/Seq_GrandPiano',
+           'prefab_asset': 'Seq_GrandPiano',
+           'bundle_name': 'osx_audio_sequencers_seq_grandpiano',
+           'engine': 'sampler',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'GrandPiano',
+           'mixer_groups': ['GrandPiano'],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75399', 'uservar_def_id': '70542', 'uservar_bit': 3},
+           'is_test': False,
+           'gm_program': 0,
+           'gm_program_name': 'Acoustic Grand Piano',
+           'keyzones': [{'min_key': 0,
+                         'max_key': 31,
+                         'root_key': 24,
+                         'clip_name': 'piano_upright_c0',
+                         'group': 'GrandPiano'},
+                        {'min_key': 32,
+                         'max_key': 43,
+                         'root_key': 36,
+                         'clip_name': 'piano_upright_c1',
+                         'group': 'GrandPiano'},
+                        {'min_key': 44,
+                         'max_key': 55,
+                         'root_key': 48,
+                         'clip_name': 'piano_upright_c2',
+                         'group': 'GrandPiano'},
+                        {'min_key': 56,
+                         'max_key': 67,
+                         'root_key': 60,
+                         'clip_name': 'piano_upright_c3',
+                         'group': 'GrandPiano'},
+                        {'min_key': 68,
+                         'max_key': 126,
+                         'root_key': 72,
+                         'clip_name': 'piano_upright_c4',
+                         'group': 'GrandPiano'}]},
+ '75405': {'name': 'Chirping Bells',
+           'localization_def_id': '75400',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/Bells',
+           'asset_path': 'Audio/Sequencers/Seq_Bells',
+           'prefab_asset': 'Seq_Bells',
+           'bundle_name': 'osx_audio_sequencers_seq_bells',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'Bells',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75404', 'uservar_def_id': '70542', 'uservar_bit': 4},
+           'is_test': False,
+           'gm_program': 10,
+           'gm_program_name': 'Music Box',
+           'keyzones': []},
+ '75407': {'name': 'Gritty Brass',
+           'localization_def_id': '75401',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/GrittyBrass',
+           'asset_path': 'Audio/Sequencers/Seq_GrittyBrass',
+           'prefab_asset': 'Seq_GrittyBrass',
+           'bundle_name': 'osx_audio_sequencers_seq_grittybrass',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'GrittyBrass',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75411', 'uservar_def_id': '70542', 'uservar_bit': 5},
+           'is_test': False,
+           'gm_program': 63,
+           'gm_program_name': 'Synth Brass 2',
+           'keyzones': []},
+ '75408': {'name': 'Sunny Synth',
+           'localization_def_id': '75402',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/SunnySynth',
+           'asset_path': 'Audio/Sequencers/Seq_SunnySynth',
+           'prefab_asset': 'Seq_SunnySynth',
+           'bundle_name': 'osx_audio_sequencers_seq_sunnysynth',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'SunnySynth',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75412', 'uservar_def_id': '70542', 'uservar_bit': 6},
+           'is_test': False,
+           'gm_program': 89,
+           'gm_program_name': 'Pad 2 (Warm)',
+           'keyzones': []},
+ '75409': {'name': 'Harp',
+           'localization_def_id': '75403',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/Harp',
+           'asset_path': 'Audio/Sequencers/Seq_Harp',
+           'prefab_asset': 'Seq_Harp',
+           'bundle_name': 'osx_audio_sequencers_seq_harp',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'Harp',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75413', 'uservar_def_id': '70542', 'uservar_bit': 7},
+           'is_test': False,
+           'gm_program': 46,
+           'gm_program_name': 'Orchestral Harp',
+           'keyzones': []},
+ '75410': {'name': 'Gentle Brass',
+           'localization_def_id': '75406',
+           'bundle_id_def_name': 'MiniGames/MusicSequencer/SoftBrass',
+           'asset_path': 'Audio/Sequencers/Seq_SoftBrass',
+           'prefab_asset': 'Seq_SoftBrass',
+           'bundle_name': 'osx_audio_sequencers_seq_softbrass',
+           'engine': 'helm_synth',
+           'mixer_name': 'MultiSequencer',
+           'mixer_group': 'SoftBrass',
+           'mixer_groups': [],
+           'default_unlocked': False,
+           'unlock': {'potion_def_id': '75414', 'uservar_def_id': '70542', 'uservar_bit': 8},
+           'is_test': False,
+           'gm_program': 61,
+           'gm_program_name': 'Brass Section',
+           'keyzones': []}}
+
+TRACK_NAME_WORDS = {'57630': 'Fire',
+ '57669': 'Dumpster',
+ '72534': 'A',
+ '72535': 'An',
+ '72536': 'Best',
+ '72537': 'Cool',
+ '72538': 'DJ',
+ '72539': 'Doctor',
+ '72540': 'Great',
+ '72541': 'Amazing',
+ '72542': 'Stupendous',
+ '72543': 'Junior',
+ '72544': 'Lady',
+ '72545': 'Legit',
+ '72546': 'Mighty',
+ '72547': 'Miss',
+ '72548': 'Mister',
+ '72549': 'Mysterious',
+ '72550': 'New',
+ '72551': 'Old',
+ '72552': 'One',
+ '72553': 'Spooky',
+ '72554': 'Sir',
+ '72555': 'Super',
+ '72556': 'That',
+ '72557': 'The',
+ '72558': 'Loud',
+ '72559': 'Totally',
+ '72560': 'Very',
+ '72561': 'This',
+ '72562': 'Yonder',
+ '72563': 'Soft',
+ '72564': 'Alternative',
+ '72565': 'Angry',
+ '72566': 'Choir',
+ '72567': 'Classical',
+ '72568': 'Cool',
+ '72569': 'Dance',
+ '72570': 'Dancing',
+ '72571': 'Dark',
+ '72572': 'Dizzy',
+ '72573': 'Electronic',
+ '72574': 'Emotional',
+ '72575': 'Fancy',
+ '72576': 'Fantastical',
+ '72577': 'Firey',
+ '72578': 'Folk',
+ '72579': 'Fun',
+ '72580': 'Funky',
+ '72581': 'Garage',
+ '72582': 'Groovy',
+ '72583': 'Grungy',
+ '72584': 'Hip Hop',
+ '72585': 'Holiday',
+ '72586': 'Indie',
+ '72587': 'J Pop',
+ '72588': 'K Pop',
+ '72589': 'Lit',
+ '72590': 'Melancholy',
+ '72591': 'Melodic',
+ '72592': 'Metal',
+ '72593': 'Moonlight',
+ '72594': 'Orchestral',
+ '72595': 'Poetic',
+ '72596': 'Polka',
+ '72597': 'Pop',
+ '72598': 'Punk',
+ '72599': 'Retro',
+ '72600': 'Rhumba',
+ '72601': 'Rock',
+ '72602': 'Sad',
+ '72603': 'Salsa',
+ '72604': 'Samba',
+ '72605': 'Ska',
+ '72606': 'Sorrowful',
+ '72607': 'Soul',
+ '72608': 'Southern',
+ '72609': 'Tango',
+ '72610': 'Traditional',
+ '72611': 'Twilight',
+ '72612': 'Blues',
+ '72613': 'Wacky',
+ '72614': 'Aria',
+ '72615': 'Arrangement',
+ '72616': 'Ballad',
+ '72617': 'Chorus',
+ '72618': 'Composition',
+ '72619': 'Dance',
+ '72620': 'Disco',
+ '72621': 'Dissonance',
+ '72622': 'Duet',
+ '72623': 'Encore',
+ '72624': 'Harmony',
+ '72625': 'Jam',
+ '72626': 'Karaoke',
+ '72627': 'Lament',
+ '72628': 'Melody',
+ '72629': 'Minuet',
+ '72630': 'Mix',
+ '72631': 'Music',
+ '72632': 'Nocturne',
+ '72633': 'Ode',
+ '72634': 'Opera',
+ '72635': 'Overture',
+ '72636': 'Remix',
+ '72637': 'Reprise',
+ '72638': 'Rhapsody',
+ '72639': 'Rhythm',
+ '72640': 'Solo',
+ '72641': 'Sonata',
+ '72642': 'Song',
+ '72643': 'Sound',
+ '72644': 'Swing',
+ '72645': 'Symphony',
+ '72646': 'Theme',
+ '72647': 'Time',
+ '72648': 'Tune',
+ '72649': 'Waltz'}
+
+
+DRUM_CLIP_GM = {
+    "BD": (36, "Kick (Bass Drum)"),
+    "SD": (38, "Snare Drum"),
+    "HT": (50, "High Tom"),
+    "MT": (47, "Low-Mid Tom"),
+    "LT": (45, "Low Tom"),
+    "CP": (39, "Hand Clap"),
+    "RS": (37, "Side Stick / Rimshot"),
+    "CB": (56, "Cowbell"),
+    "CH": (42, "Closed Hi-Hat"),
+    "OH": (46, "Open Hi-Hat"),
+    "RC": (51, "Ride Cymbal"),
+    "CC": (49, "Crash Cymbal"),
+}
+
+
+def get_instrument_info(patch_def_id):
+    return INSTRUMENT_CATALOG.get(str(patch_def_id))
+
+
+def instrument_display_name(patch_def_id):
+    inst = get_instrument_info(patch_def_id)
+    return inst["name"] if inst else f"Unknown instrument (patch {patch_def_id})"
+
+
+def track_display_title(name_def_ids):
+    parts = [p for p in str(name_def_ids).split("/") if p]
+    return " ".join(TRACK_NAME_WORDS.get(p, p) for p in parts)
+
+
+def track_instrument_names(obj):
+    out = []
+    for layer in obj.get("layers", []):
+        nm = instrument_display_name(layer["patch_def_id"])
+        if nm not in out:
+            out.append(nm)
+    return out
+
+
+def keyzone_for_note(inst, midi):
+    m = int(midi)
+    for kz in inst.get("keyzones", []):
+        if int(kz["min_key"]) <= m <= int(kz["max_key"]):
+            return kz
+    return None
+
+
+def _drum_gm_for_note(inst, midi):
+    kz = keyzone_for_note(inst, midi) if inst else None
+    if kz:
+        code = kz["clip_name"].rsplit("_", 1)[-1]
+        if code in DRUM_CLIP_GM:
+            return DRUM_CLIP_GM[code]
+    return DRUM_CLIP_GM["BD"]
+
+
+def _is_percussion_inst(inst):
+    return bool(inst and inst.get("gm_program") is None)
+
+
+def _assign_midi_channels(obj):
+    # GM percussion uses channel 10 (0-based 9); melodic layers skip channel 9.
+    melodic = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15]
+    out = []
+    mi = 0
+    for layer in obj.get("layers", []):
+        inst = get_instrument_info(layer["patch_def_id"])
+        if _is_percussion_inst(inst):
+            out.append(9)
+        else:
+            out.append(melodic[mi % len(melodic)])
+            mi += 1
+    return out
+
+
+def write_instrument_catalog_file(path):
+    payload = {
+        "format": "aj-instrument-catalog/1",
+        "description": "Verified Animal Jam Play Wild Music Sequencer (Mastertracks) instrument definitions and auto-title words.",
+        "id_namespaces_note": (
+            "Track layer patch_def_id is a BundleIDChart DefID (BundleIDDef passed to DownloadPatchPrefab), "
+            "which maps to a prefab Path (Audio/Sequencers/Seq_*). Each prefab also carries a "
+            "SequencerPatchLocalizedName.PatchDefId component field that is a LocalizationChart DefID "
+            "(localization_def_id here) giving the display name. These two ID numbers are different namespaces. "
+            "Unlock state is an account-level server userVar bit (UserVarsChart 70542, "
+            "Minigame/MusicSequencer/UnlockedPatches/Set1), set by instrument potions in PotionChart; "
+            "Simple Piano has no potion and is the default unlocked instrument. "
+            "keyzones are from AudioHelm Sampler components (min_key <= note <= max_key); keyzone_clip on a note "
+            "uses that range rule. Re-import to AJ always uses the unchanged patch_def_id and notes."
+        ),
+        "instruments": INSTRUMENT_CATALOG,
+        "track_name_words": TRACK_NAME_WORDS,
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
+
 def track_step_seconds(bpm):
     # Game Song.GetSongLengthInSeconds = (SongLength / BPM) * 0.25 * 60.0
     # 1 grid step = 1 sixteenth note = 1/4 of a quarter-note beat; 16 steps per 4/4 bar.
@@ -242,13 +714,17 @@ def encode_track_payload(csv_text):
 def track_to_human_json(name, in_save_list, obj):
     bpm = int(obj["bpm"])
     step_s = track_step_seconds(bpm)
+    midi_channels = _assign_midi_channels(obj)
     layers_out = []
     for li, layer in enumerate(obj["layers"]):
+        pid = str(layer["patch_def_id"])
+        inst = get_instrument_info(pid)
+        is_perc = _is_percussion_inst(inst)
         notes_out = []
         for n in layer["notes"]:
             midi = min(127, max(0, int(n[0])))
             gain, start, dur = float(n[1]), int(n[2]), int(n[3])
-            notes_out.append({
+            no = {
                 "midi_note": midi,
                 "note_name": midi_note_name(midi),
                 "gain": gain,
@@ -256,16 +732,36 @@ def track_to_human_json(name, in_save_list, obj):
                 "duration_steps": dur,
                 "start_seconds": round(start * step_s, 6),
                 "duration_seconds": round(dur * step_s, 6),
-            })
+            }
+            if inst:
+                kz = keyzone_for_note(inst, midi) if inst.get("keyzones") else None
+                if kz:
+                    no["keyzone_clip"] = kz["clip_name"]
+                    no["keyzone_group"] = kz["group"].strip()
+                if is_perc:
+                    gm_note, gm_label = _drum_gm_for_note(inst, midi)
+                    no["gm_drum_note"] = gm_note
+                    no["gm_drum_name"] = gm_label
+            notes_out.append(no)
         layers_out.append({
             "layer_index": li,
-            "patch_def_id": str(layer["patch_def_id"]),
+            "patch_def_id": pid,
+            "instrument_name": instrument_display_name(pid),
+            "instrument_prefab": inst.get("prefab_asset") if inst else None,
+            "instrument_bundle_name": inst.get("bundle_name") if inst else None,
+            "instrument_engine": inst.get("engine") if inst else None,
+            "default_unlocked": inst.get("default_unlocked") if inst else None,
+            "unlock": inst.get("unlock") if inst else None,
+            "gm_program": inst.get("gm_program") if inst else None,
+            "gm_program_name": inst.get("gm_program_name") if inst else None,
+            "midi_channel": midi_channels[li] + 1,
             "note_count": len(notes_out),
             "notes": notes_out,
         })
     return {
         "format": "aj-music-track-human/1",
         "name": name,
+        "display_title": track_display_title(obj["name_def_ids"]),
         "in_game_save_list": bool(in_save_list),
         "bpm": bpm,
         "time_unit_note": "start_step and duration_steps are sixteenth-note steps (4 steps per quarter-note beat, 16 steps per 4/4 bar).",
@@ -273,12 +769,12 @@ def track_to_human_json(name, in_save_list, obj):
         "duration_seconds": round(int(obj["song_length"]) * step_s, 6),
         "name_def_ids": str(obj["name_def_ids"]),
         "name_def_id_list": [int(x) if x.isdigit() else x for x in str(obj["name_def_ids"]).split("/") if x != ""],
+        "instruments_used": track_instrument_names(obj),
         "layer_count": len(layers_out),
         "total_notes": sum(l["note_count"] for l in layers_out),
         "layers": layers_out,
         "raw_csv": serialize_track_csv(obj),
     }
-
 
 def _midi_varlen(value):
     value = int(value)
@@ -314,12 +810,21 @@ def write_track_midi(obj, ppq=96):
     tdata += _midi_varlen(0) + _midi_meta(0x2F, b"")
     chunks.append(bytes(tdata))
 
-    gm_programs = (0, 24, 25, 32, 40, 56, 12, 80)
+    fallback_gm = (0, 24, 25, 32, 40, 56, 12, 80)
+    midi_channels = _assign_midi_channels(obj)
     for li, layer in enumerate(obj["layers"]):
+        inst = get_instrument_info(layer["patch_def_id"])
+        is_perc = _is_percussion_inst(inst)
+        ch = midi_channels[li]
+        prog = (inst.get("gm_program") if inst else None)
+        if prog is None and not is_perc:
+            prog = fallback_gm[li % len(fallback_gm)]
         events = []
-        prog = gm_programs[li % len(gm_programs)]
         for ni, n in enumerate(layer["notes"]):
-            midi = min(127, max(0, int(n[0])))
+            if is_perc:
+                midi = _drum_gm_for_note(inst, int(n[0]))[0]
+            else:
+                midi = min(127, max(0, int(n[0])))
             gain = float(n[1])
             start = int(n[2])
             dur = int(n[3])
@@ -328,13 +833,14 @@ def write_track_midi(obj, ppq=96):
             vel = min(127, max(1, int(round(gain * 110.0))))
             t_on = max(0, start) * ticks_per_step
             t_off = max(0, start + dur) * ticks_per_step
-            events.append((t_off, 0, ni, bytes([0x80 | (li % 16), midi, 0])))
-            events.append((t_on, 1, ni, bytes([0x90 | (li % 16), midi, vel])))
+            events.append((t_off, 0, ni, bytes([0x80 | ch, midi, 0])))
+            events.append((t_on, 1, ni, bytes([0x90 | ch, midi, vel])))
         events.sort(key=lambda e: (e[0], e[1], e[2]))
-        ch_name = f"Layer {li + 1} (Patch {layer['patch_def_id']})".encode("utf-8")[:120]
+        ch_name = f"Layer {li + 1} - {instrument_display_name(layer['patch_def_id'])} (patch {layer['patch_def_id']})".encode("utf-8")[:120]
         mdata = bytearray()
         mdata += _midi_varlen(0) + _midi_meta(0x03, ch_name)
-        mdata += _midi_varlen(0) + bytes([0xC0 | (li % 16), prog])
+        if not is_perc:
+            mdata += _midi_varlen(0) + bytes([0xC0 | ch, int(prog) & 0x7F])
         last = 0
         for tick, _, _, ev in events:
             mdata += _midi_varlen(tick - last) + ev
@@ -345,14 +851,72 @@ def write_track_midi(obj, ppq=96):
     header = b"MThd" + struct.pack(">IHHH", 6, 1, len(chunks), ppq)
     return header + b"".join(b"MTrk" + struct.pack(">I", len(c)) + c for c in chunks)
 
+def _hash_noise(seed):
+    x = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+    return ((x >> 8) & 0xFFFF) / 32768.0 - 1.0
+
+
+_DRUM_HIT_CACHE = {}
+
+
+def _render_drum_hit(code, sample_rate):
+    ck = (code, sample_rate)
+    if ck in _DRUM_HIT_CACHE:
+        return _DRUM_HIT_CACHE[ck]
+    specs = {
+        "BD": (0.24, 120.0, 46.0, 0.075),
+        "SD": (0.17, 190.0, 110.0, 0.045),
+        "HT": (0.20, 210.0, 125.0, 0.06),
+        "MT": (0.22, 170.0, 95.0, 0.065),
+        "LT": (0.25, 135.0, 72.0, 0.07),
+        "CP": (0.13, 0.0, 0.0, 0.025),
+        "RS": (0.07, 420.0, 260.0, 0.02),
+        "CB": (0.11, 800.0, 540.0, 0.05),
+        "CH": (0.045, 0.0, 0.0, 0.012),
+        "OH": (0.20, 0.0, 0.0, 0.06),
+        "RC": (0.45, 620.0, 520.0, 0.12),
+        "CC": (0.70, 0.0, 0.0, 0.2),
+    }
+    dur_s, f0, f1, tau = specs.get(code, specs["BD"])
+    n = max(64, int(dur_s * sample_rate))
+    out = []
+    ph = 0.0
+    for j in range(n):
+        t = j / float(sample_rate)
+        frac = t / dur_s
+        freq = f0 + (f1 - f0) * min(1.0, frac * 2.0) if f0 else 0.0
+        ph += 2.0 * math.pi * freq / sample_rate
+        noise = _hash_noise(j + int(f0) * 7 + code.encode()[0] * 13)
+        env = math.exp(-t / tau) if tau > 0 else 1.0
+        if code == "BD":
+            v = math.sin(ph) * env
+        elif code in ("SD", "RS"):
+            v = (0.65 * noise + 0.5 * math.sin(ph)) * env
+        elif code == "CP":
+            burst = 1.0 if (j % int(0.01 * sample_rate)) < int(0.004 * sample_rate) else 0.4
+            v = noise * burst * env
+        elif code == "CB":
+            sq = 1.0 if math.sin(ph) >= 0 else -1.0
+            sq2 = 1.0 if math.sin(ph * 1.48) >= 0 else -1.0
+            v = (0.5 * sq + 0.4 * sq2) * env
+        elif code in ("CH", "OH"):
+            # crude high-pass via first difference of deterministic noise
+            v = (noise - _hash_noise(j - 1 + int(f0) * 7 + code.encode()[0] * 13)) * 0.6 * env
+        else:
+            v = (0.7 * noise + 0.25 * math.sin(ph)) * env
+        out.append(v)
+    _DRUM_HIT_CACHE[ck] = out
+    return out
+
 
 def render_track_wav(obj, sample_rate=22050):
-    # Synthesized musical preview using simple oscillators (not AJ's AudioHelm instrument patches).
+    # Instrument-informed preview: distinct oscillator timbres for synth families and
+    # percussive one-shots for Drum Kit. Approximation only (not AJ's AudioHelm patches/samples).
     bpm = max(1, int(obj["bpm"]))
     step_s = track_step_seconds(bpm)
     max_end = max((int(n[2]) + int(n[3]) for l in obj["layers"] for n in l["notes"]), default=0)
     total_steps = max(int(obj["song_length"]), max_end, 1)
-    dur_total = total_steps * step_s + 0.4
+    dur_total = total_steps * step_s + 0.9
     n_total = int(dur_total * sample_rate)
     mix = array.array("d", [0.0]) * n_total
 
@@ -373,40 +937,55 @@ def render_track_wav(obj, sample_rate=22050):
             tbl.append(v)
         tables.append(tbl)
 
+    timbre_by_name = {
+        "Simple Piano": 0, "Grand Piano": 0, "Bass": 0, "Harp": 2,
+        "Chirping Bells": 2, "Gentle Brass": 1, "Gritty Brass": 1,
+        "Chip Synth": 3, "Sunny Synth": 3,
+    }
+
     for li, layer in enumerate(obj["layers"]):
-        tbl = tables[li % len(tables)]
+        inst = get_instrument_info(layer["patch_def_id"])
+        is_perc = _is_percussion_inst(inst)
+        kind = timbre_by_name.get(inst["name"], li % 4) if inst else (li % 4)
+        tbl = tables[kind]
         for n in layer["notes"]:
             midi = min(127, max(0, int(n[0])))
             gain = max(0.0, float(n[1]))
             start = max(0, int(n[2]))
             dur = max(1, int(n[3]))
-            if midi < 20:
-                # ultra-low note values (e.g. percussion-row indices) -> short percussive click tone
-                freq = 110.0 + midi * 3.0
-                dur_s = min(0.14, dur * step_s)
+            s0 = int(round(start * step_s * sample_rate))
+            if s0 >= n_total:
+                continue
+            if is_perc:
+                kz = keyzone_for_note(inst, midi) if inst else None
+                code = kz["clip_name"].rsplit("_", 1)[-1] if kz else "BD"
+                hit = _render_drum_hit(code, sample_rate)
+                amp = min(0.5, 0.28 * gain)
+                for j, v in enumerate(hit):
+                    pos = s0 + j
+                    if pos >= n_total:
+                        break
+                    mix[pos] += v * amp
             else:
                 freq = 440.0 * (2.0 ** ((midi - 69) / 12.0))
                 dur_s = dur * step_s
-            s0 = int(round(start * step_s * sample_rate))
-            ns = max(32, int(round(dur_s * sample_rate)))
-            if s0 >= n_total:
-                continue
-            ns = min(ns, n_total - s0)
-            amp = min(0.25, 0.16 * gain)
-            attack = min(int(0.008 * sample_rate), ns // 4)
-            release = min(int(0.09 * sample_rate), ns // 2)
-            ph_inc = freq * tsize / sample_rate
-            ph = 0.0
-            for j in range(ns):
-                env = 1.0
-                if attack > 0 and j < attack:
-                    env = j / attack
-                if release > 0 and j > ns - release:
-                    rel_env = max(0.0, (ns - j) / release)
-                    env = env * rel_env
-                idx = int(ph) & (tsize - 1)
-                mix[s0 + j] += tbl[idx] * (amp * env)
-                ph += ph_inc
+                ns = max(32, int(round(dur_s * sample_rate)))
+                ns = min(ns, n_total - s0)
+                amp = min(0.25, 0.16 * gain)
+                attack = min(int(0.008 * sample_rate), ns // 4)
+                release = min(int(0.09 * sample_rate), ns // 2)
+                ph_inc = freq * tsize / sample_rate
+                ph = 0.0
+                for j in range(ns):
+                    env = 1.0
+                    if attack > 0 and j < attack:
+                        env = j / attack
+                    if release > 0 and j > ns - release:
+                        rel_env = max(0.0, (ns - j) / release)
+                        env = env * rel_env
+                    idx = int(ph) & (tsize - 1)
+                    mix[s0 + j] += tbl[idx] * (amp * env)
+                    ph += ph_inc
 
     peak = max((abs(x) for x in mix), default=0.0)
     scale = (32767.0 * 0.88 / peak) if peak > 0 else 1.0
@@ -420,7 +999,6 @@ def render_track_wav(obj, sample_rate=22050):
         wf.setframerate(sample_rate)
         wf.writeframes(pcm.tobytes())
     return buf.getvalue()
-
 
 _PIANO_COLORS = (
     (32, 132, 224), (232, 96, 56), (52, 172, 96), (188, 78, 204),
@@ -810,6 +1388,8 @@ def collect_source_export(data_dir, source_strings, source_id, all_drafts=True):
             "song_length": obj["song_length"],
             "num_tracks": obj["num_tracks"],
             "note_count": sum(len(l["notes"]) for l in obj["layers"]),
+            "display_title": track_display_title(obj["name_def_ids"]),
+            "instrument_names": track_instrument_names(obj),
             "json_obj": obj_with_name,
             "json_bytes": jb,
         })
@@ -849,6 +1429,7 @@ def write_bundle(out_path, manifest, paintings, masterblocks, tracks=None):
             os.makedirs(os.path.join(root, "tracks"), exist_ok=True)
         with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
+        write_instrument_catalog_file(os.path.join(root, "instruments.json"))
         for p in paintings:
             with open(os.path.join(root, "paintings", p["filename"]), "wb") as f:
                 f.write(p["data"])
@@ -1561,13 +2142,15 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
 
         rel_tracks.append({
             "name": name,
+            "display_title": hobj["display_title"],
+            "instrument_names": hobj["instruments_used"],
             "in_game_save_list": bool(t.get("in_save_list", True)),
             "bpm": obj["bpm"],
             "duration_seconds": hobj["duration_seconds"],
             "song_length_steps": hobj["song_length_steps"],
             "layer_count": hobj["layer_count"],
             "total_notes": hobj["total_notes"],
-            "layers": [{"layer_index": l["layer_index"], "patch_def_id": l["patch_def_id"], "note_count": l["note_count"]} for l in hobj["layers"]],
+            "layers": [{"layer_index": l["layer_index"], "patch_def_id": l["patch_def_id"], "instrument_name": l["instrument_name"], "instrument_engine": l["instrument_engine"], "note_count": l["note_count"]} for l in hobj["layers"]],
             "json_file": json_rel,
             "midi_file": mid_rel,
             "wav_file": wav_rel,
@@ -1582,15 +2165,18 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
             "Paintings: flattened full-resolution PNGs in paintings/, game thumbnails in paintings/thumbnails/, and original lossless layer PNGs in paintings/layers/.",
             "Layer PNGs are listed top-to-bottom (Layer001.png is the topmost layer). Stack them from bottom to top for full compositing.",
             "MasterBlocks: each JSON has 'positions' (grid x,y,z coordinates) and 'colors' (parallel RGBA colors r,g,b,a 0-255) plus 'rotation' and 'flags'. The .png next to it is an approximate 3D preview.",
-            "Tracks (Music Sequencer): each .json has BPM, song_length_steps (sixteenth-note steps; seconds = steps / BPM * 0.25 * 60), name_def_ids (3 slash-separated name-part DefIds forming AJ's auto-generated title), and per-layer notes (midi_note, note_name, gain, start_step, duration_steps, and seconds equivalents), plus raw_csv (the exact uncompressed AJ track string).",
-            "Track .mid files are standard multi-track MIDI files playable in any DAW/media player (tempo from BPM, 96 PPQ = 24 ticks per game step, velocity = clamp(round(gain*110),1,127)).",
-            "Track .wav files are simple synthesized audio previews generated with basic oscillators — they are NOT Animal Jam's exact instrument sounds. The .png files are piano-roll charts. Re-import into Play Wild uses the machine-compatible export bundle (import reads the bundle JSON for exact re-creation).",
+            "Tracks (Music Sequencer): each .json has BPM, song_length_steps (sixteenth-note steps; seconds = steps / BPM * 0.25 * 60), display_title (resolved from name_def_ids via AJ's 3 title-barrel word lists), instrument_name / instrument_prefab / instrument_engine / unlock metadata per layer, per-layer notes (midi_note, note_name, gain, start_step, duration_steps, and seconds equivalents), and raw_csv (the exact uncompressed AJ track string).",
+            "Instrument resolution: track layer patch_def_id is a BundleIDChart DefID (prefab asset Audio/Sequencers/Seq_*), which differs from the prefab's display-name LocalizationChart DefID. Full verified mapping, unlock potion/userVar bits (account-bound userVar 70542), keyzones, and auto-title words are in instruments.json and the Instruments Reference section of index.html.",
+            "Track .mid files are standard multi-track MIDI files playable in any DAW/media player (tempo from BPM, 96 PPQ = 24 ticks per game step, velocity = clamp(round(gain*110),1,127)). Each melodic layer uses a General MIDI program matched to its instrument on a non-percussion channel. Drum Kit layers are written to GM channel 10 with keyzone clips mapped to standard GM percussion notes; the original AJ pitches remain unchanged in the JSON notes (midi_note) and raw_csv and are used verbatim on re-import.",
+            "Track .wav files are instrument-informed synthesized previews (matched oscillator timbres for melodic/synth patches and percussive one-shots for Drum Kit) — they are NOT Animal Jam's exact AudioHelm instrument sounds or samples. The .png files are piano-roll charts. Re-import into Play Wild uses the machine-compatible export bundle (import reads the bundle JSON for exact re-creation).",
             "No Animal Jam installation or proprietary tools are required to view, play, or read these files.",
         ],
+        "instrument_catalog_file": "instruments.json",
         "paintings": rel_paintings,
         "masterblocks": rel_mb,
         "tracks": rel_tracks,
     }
+    write_instrument_catalog_file(os.path.join(out_dir, "instruments.json"))
     with open(os.path.join(out_dir, "index.json"), "w", encoding="utf-8") as f:
         json.dump(catalog, f, indent=2, ensure_ascii=False)
 
@@ -1650,13 +2236,16 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
 
     if rel_tracks:
         parts.append("<h2>Music Sequencer Tracks</h2>")
-        parts.append('<p class="sub">WAV files are simple synthesized previews (not AJ\'s exact instrument sounds). '
-                     'Use .mid in a DAW for clean instrument playback, .json for exact note data, or re-import the machine bundle in Play Wild.</p>')
+        parts.append('<p class="sub">WAV files are instrument-informed synthesized previews (not AJ\'s exact AudioHelm sounds). '
+                     'Use .mid in a DAW for instrument/GM-drum playback, .json for exact note and instrument data, or re-import the machine bundle in Play Wild.</p>')
         parts.append('<div class="tgrid">')
         for t in rel_tracks:
             parts.append("<div class=\"card\">")
             parts.append(f'<a href="{q(t["piano_roll_png"])}"><img loading="lazy" src="{q(t["piano_roll_png"])}" alt="{esc(t["name"])}"></a>')
-            parts.append(f'<div class="meta"><strong>{esc(t["name"])}</strong><br>')
+            parts.append(f'<div class="meta"><strong>{esc(t["name"])}</strong>')
+            if t.get("display_title"):
+                parts.append(f' — <em>{esc(t["display_title"])}</em>')
+            parts.append('<br>')
             parts.append(f'{t["bpm"]} BPM, {t["duration_seconds"]:.2f}s, {t["layer_count"]} layers, {t["total_notes"]} notes<br>')
             parts.append(f'<a href="{q(t["json_file"])}">Notes (.json)</a> | <a href="{q(t["midi_file"])}">MIDI (.mid)</a>')
             if t.get("wav_file"):
@@ -1664,12 +2253,22 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
                 parts.append(f'<audio controls preload="none" src="{q(t["wav_file"])}"></audio>')
             parts.append(f'Piano-roll: <a href="{q(t["piano_roll_png"])}">PNG</a>')
             if t.get("layers"):
-                lay_desc = ", ".join(f'L{l["layer_index"]+1} (patch {esc(l["patch_def_id"])}, {l["note_count"]} notes)' for l in t["layers"])
+                lay_desc = ", ".join(f'L{l["layer_index"]+1} {esc(l.get("instrument_name") or "Unknown")} [patch {esc(l["patch_def_id"])}, {l["note_count"]} notes]' for l in t["layers"])
                 parts.append(f'<br>Layers: {lay_desc}')
             if not t["in_game_save_list"]:
                 parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
             parts.append("</div></div>")
         parts.append("</div>")
+    parts.append("<h2>Instruments Reference</h2>")
+    parts.append('<p class="sub">Track layer <code>patch_def_id</code> is a BundleIDChart DefID. Unlock bits belong to account-level userVar 70542 (server-synced); Simple Piano is unlocked by default. Full details are in <a href="instruments.json">instruments.json</a>.</p>')
+    parts.append('<table style="border-collapse:collapse;background:#fff;font-size:13px">')
+    parts.append('<tr><th style="border:1px solid #ccc;padding:6px;text-align:left">Patch DefID</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Instrument</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Prefab Asset</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Engine</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Unlock (userVar 70542 bit / potion)</th></tr>')
+    for pid in sorted(INSTRUMENT_CATALOG, key=lambda x: int(x) if x.isdigit() else 0):
+        inst = INSTRUMENT_CATALOG[pid]
+        u = inst.get("unlock")
+        u_txt = "default (always unlocked)" if inst.get("default_unlocked") else (f"bit {u['uservar_bit']} / potion {u['potion_def_id']}" if u else ("test entry" if inst.get("is_test") else "unknown"))
+        parts.append(f'<tr><td style="border:1px solid #ccc;padding:6px">{esc(pid)}</td><td style="border:1px solid #ccc;padding:6px">{esc(inst["name"])}</td><td style="border:1px solid #ccc;padding:6px">{esc(inst.get("prefab_asset") or "-")}</td><td style="border:1px solid #ccc;padding:6px">{esc(inst.get("engine") or "-")}</td><td style="border:1px solid #ccc;padding:6px">{esc(u_txt)}</td></tr>')
+    parts.append("</table>")
     parts.append("</body></html>\n")
 
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:

@@ -24,6 +24,14 @@ if Animal Jam disappears.
   comma-separated `MusicSequencerSaveList`. We verified **byte-identical**
   decode → re-encode round-trips on all 9 real tracks, and can export them to
   `.json`, standard `.mid`, rendered `.wav` previews, and piano-roll `.png` charts.
+- **Track instruments are identifiable and map to real named instruments.**
+  Each layer's `PatchDefId` in the CSV is a **`BundleIDChart` `DefID`** (a
+  `BundleIDDef` passed to `DownloadPatchPrefab`), which resolves to a prefab
+  asset (`Audio/Sequencers/Seq_*`). Each prefab's
+  `SequencerPatchLocalizedName.PatchDefId` component field is a separate
+  **`LocalizationChart` `DefID`** that gives the English instrument name. We
+  verified all 10 real instruments plus unlock bits, keyzones, and auto-title
+  words from local chart caches, Unity asset bundles, and the IL2CPP binary.
 - The `<ID>` in draft filenames/keys (e.g. `99054512`) is a **numeric
   account/profile ID**, not a machine identifier. On import, files and pref keys
   are written for the chosen target account ID, checksums are recomputed, and
@@ -43,7 +51,8 @@ if Animal Jam disappears.
 An export bundle is a directory or `.zip` containing clean, **unencrypted**
 canonical data (`manifest.json`, painting ZIPs and thumbnails in `paintings/`,
 decoded MasterBlocks JSON files in `masterblocks/`, structured track JSON in
-`tracks/`). It contains no obfuscated PlayerPrefs values: import re-encodes and
+`tracks/`, and a reference `instruments.json`). It contains no obfuscated
+PlayerPrefs values: import re-encodes and
 re-encrypts everything on the destination machine. Add `--tracks-only` or
 `--no-tracks` to `export` to export just tracks or exclude tracks.
 
@@ -216,19 +225,21 @@ Verified on the real Intel Mac data:
   the game lists/loads imported paintings, MasterBlocks, and tracks in-game is
   verified by design and mock round-trips, not yet by launching the Windows game.
   Check the Load menus before relying on the transfer as your only copy.
-- **Instrument patch unlocks are account-based:** tracks reference instrument
-  patches by `PatchDefId` (e.g. `75409`, `70391`). Which instrument patches an
-  account has unlocked is stored in server-side userVars (potions/purchases), not
-  in these local preference entries. Importing a track does **not** grant locked
-  instrument patches on the destination account — log into the same AJ account
-  on Windows (or check how the game handles tracks using unowned patches) and
-  verify in the Music Sequencer.
-- **Instrument display names:** song `PatchDefId` values are not hardcoded in the
-  binary and differ from the IDs in cached `seq_*` prefabs, so exports record
-  `patch_def_id` verbatim without guessing instrument labels. `name_def_ids`
-  (`72537/72568/72618`) are the three DefIds of AJ's auto-generated song title;
-  AJ resolves their words via its server/chart string definitions, so JSON keeps
-  those DefIds verbatim rather than inventing a title string.
+- **Instrument patch unlocks are account-based (server userVars):** which
+  instrument sound packs an account has unlocked is stored in AJ server-side
+  userVar bits (`UserVarsChart` `70542`, bitfield bits `0`–`8`), not in local
+  PlayerPrefs draft entries. Importing a track does **not** grant locked
+  instrument patches on a different account. Log into the **same AJ account**
+  on Windows so server-synced unlocks carry over, and verify playback in the
+  Music Sequencer (or choose how the target handles tracks using unowned
+  patches). The full bit/potion mapping is in `instruments.json` and the
+  [instrument reference section](#instruments-and-unlocks-verified).
+- **Instrument names & auto-title words are now resolved and verified:**
+  `patch_def_id` (`BundleIDChart` DefID) is mapped to its real instrument name
+  via prefab asset + prefab label `LocalizationChart` DefID, and `name_def_ids`
+  (`72537/72568/72618`, etc.) resolve via AJ's 3 name-barrel `ListChart` lists
+  to the English title words (e.g. `"Cool Cool Composition"`). Both raw IDs and
+  resolved labels are exported.
 - **`windows-import.ps1` has never been executed in PowerShell** (`pwsh` is not
   installed on the investigation Mac). Its inline C# crypto (`AjCrypto`) mirrors
   the byte-verified Python codec and uses real .NET `char[]` `Buffer.BlockCopy`
@@ -258,16 +269,21 @@ Options: `--out DIR` (required), and `--bundle PATH` **or** direct-source option
 `export`). Also supports `--tracks-only` (just music tracks), `--no-tracks`
 (skip tracks), and `--no-audio` (skip synthesized `.wav` previews — still writes
 `.json`, `.mid`, and piano-roll `.png`). Standard library only; pure-Python PNG
-decoding takes roughly 90–110 seconds for 17 multi-layer paintings, plus ~18
+decoding takes roughly 75–110 seconds for 17 multi-layer paintings, plus ~11–18
 seconds to render 9 tracks with audio (~11 MB of art plus ~20 MB of tracks).
 
 Output layout:
 - `index.html` — open in any browser for an offline gallery of all paintings,
-  3D MasterBlocks previews, and music tracks with built-in `<audio>` players and
-  download links. Uses only local relative paths; no network or Animal Jam
-  installation needed.
+  3D MasterBlocks previews, and music tracks with instrument names on each
+  card, built-in `<audio>` players, download links, and an **Instruments
+  Reference** table at the bottom. Uses only local relative paths; no network
+  or Animal Jam installation needed.
 - `index.json` — catalog of every exported file, original IDs/slots, MD5s,
-  and format notes.
+  resolved track `display_title` and `instrument_names` summaries, and format notes.
+- `instruments.json` — standalone verified instrument catalog (the 10 real
+  instruments plus one unlisted test entry, ID namespaces, prefab bundle names,
+  AudioHelm engine types, mixer groups, unlock potion/userVar-bit mappings,
+  sampler keyzones) plus the 118 `track_name_words` used for auto-titles.
 - `paintings/slot-XX.png` — **flattened full-resolution PNGs** (1880×1536 RGBA)
   with layers properly composited (bottom layer stacked first, `Layer001`
   composited on top).
@@ -296,25 +312,43 @@ Output layout:
     `duration_seconds` (`steps / bpm * 15.0`, matching AJ's `GetSongLengthInSeconds`),
     `time_unit_note`, `in_game_save_list`
   - `name_def_ids` and `name_def_id_list`: the three name-part DefIds AJ combines
-    into the displayed song title
-  - `layers`: array of `{layer_index, patch_def_id, note_count, notes}`, each note
-    with `midi_note` (standard MIDI pitch, C4 = 60), `note_name` (e.g. `"C4"`),
+    into the displayed song title, plus `display_title`: the resolved English
+    words (e.g. `"Cool Cool Composition"`) from `TRACK_NAME_WORDS`
+  - `instruments_used`: ordered unique instrument display names across layers
+  - `layers`: array with `layer_index`, `patch_def_id` (exact AJ `BundleIDChart`
+    ID string), `instrument_name`, `instrument_prefab`, `instrument_bundle_name`,
+    `instrument_engine` (`"helm_synth"` or `"sampler"`), `default_unlocked`,
+    `unlock` (`{potion_def_id, uservar_def_id, uservar_bit}` or `null`), suggested
+    `gm_program` / `gm_program_name` and `midi_channel` (1-based MIDI channel
+    used in `.mid`), `note_count`, and `notes`. Each note has `midi_note` (AJ's
+    exact stored pitch value, standard MIDI C4 = 60), `note_name` (e.g. `"C4"`),
     `gain` (AJ float gain, 1 = default volume), `start_step`, `duration_steps`,
-    `start_seconds`, `duration_seconds`
+    `start_seconds`, `duration_seconds`. Sampler layers also include
+    `keyzone_clip` and `keyzone_group` on notes that fall in a keyzone range,
+    and Drum Kit notes include `gm_drum_note` / `gm_drum_name` showing the GM
+    percussion equivalent written to `.mid`.
   - `raw_csv`: the exact uncompressed AJ CSV string for complete fidelity.
 - `tracks/NNN_<safe-name>.mid` — **standard multi-track MIDI file** (SMF format 1,
   96 PPQ where 24 ticks = 1 game step, tempo meta event from BPM, 4/4 time
-  signature, track-name meta events, one MIDI channel per AJ layer). Opens in
-  GarageBand, Logic, Ableton Live, Audacity, MuseScore, etc. Velocity is mapped as
-  `clamp(round(gain*110), 1, 127)`, and general-purpose GM program numbers are
-  assigned per layer for convenient playback (AJ's own instrument patches are
-  referenced by `patch_def_id` in the JSON, not GM numbers).
+  signature, descriptive track-name meta events including instrument name).
+  Opens in GarageBand, Logic, Ableton Live, Audacity, MuseScore, etc. Velocity is
+  mapped as `clamp(round(gain*110), 1, 127)`. Melodic layers use a General MIDI
+  program matched to the instrument (Simple/Grand Piano → GM 1 Acoustic Grand
+  Piano in 1-based numbering / program 0 in 0-based, Harp → GM 47 Orchestral Harp,
+  Chirping Bells → GM 11 Music Box, Chip Synth → GM 81 Lead 1 Square, Sunny Synth
+  → GM 90 Pad 2 Warm, Gentle Brass → GM 62 Brass Section, Gritty Brass → GM 64
+  Synth Brass 2, Bass → GM 39 Synth Bass 1) on non-percussion channels. **Drum
+  Kit layers are written to GM percussion channel 10 (1-based)** with each
+  keyzone's sample mapped to its standard GM drum note (see the keyzone table
+  below). The original AJ `midi_note` values are **never** altered in JSON,
+  `raw_csv`, or machine re-import — GM drum translation applies only to `.mid`.
 - `tracks/NNN_<safe-name>.wav` — **rendered audio preview** (22,050 Hz, 16-bit mono
-  PCM WAV playable anywhere). **Important:** this is a simple software-synthesized
-  preview using basic oscillators (different waveform per layer), **not** Animal
-  Jam's proprietary AudioHelm synth/sample instrument sounds. Exact AJ playback
-  requires Play Wild itself (via `import`); `.mid` lets you render clean audio
-  with any instrument of your choice outside AJ.
+  PCM WAV playable anywhere). **Important:** this is an instrument-informed
+  software-synthesized preview (matched oscillator timbres for the melodic/synth
+  instruments and short percussive one-shots for Drum Kit keyzones), **not**
+  Animal Jam's exact AudioHelm synth patches or recorded sample library. Exact AJ
+  playback requires Play Wild itself (via `import`); `.mid` lets you render with
+  real instruments in any DAW.
 - `tracks/NNN_<safe-name>.png` — **piano-roll chart PNG** (time left-to-right with
   bar lines every 16 steps and beat lines every 4 steps, MIDI pitch on Y, one color
   per AJ layer with color swatches along the bottom; very low pitch values like
@@ -346,7 +380,7 @@ repo — never commit real artwork bundles to a public repository):
   - `source_track_save_list_count`: number of names in source `MusicSequencerSaveList`
   - `paintings`: list of `{slot, filename, thumb_filename, layers, md5, thumb_md5, size}`
   - `masterblocks`: list of `{name, in_save_list, block_count, file}`
-  - `tracks`: list of `{name, in_save_list, bpm, song_length, num_tracks, note_count, file}`
+  - `tracks`: list of `{name, in_save_list, bpm, song_length, num_tracks, note_count, display_title, instrument_names, file}`
     (`tracks` may be `[]` or absent in older/art-only bundles; `import` and
     `verify` handle both transparently).
 - `paintings/<filename>` and `paintings/<thumb_filename>`: exact original
@@ -361,6 +395,11 @@ repo — never commit real artwork bundles to a public repository):
   `layers`/`bpm`/`song_length`/`version`/`name_def_ids` back to CSV and encodes it
   into AJ's exact compressed payload format (so editing notes or `bpm` in this JSON
   and re-importing applies your edits). Tracks have no file checksum preferences.
+- `instruments.json`: reference-only catalog of the verified instrument table
+  and auto-title words (also embedded in `aj_art_exim.py`, so all labels resolve
+  offline on any OS without reading `ChartCache` or `BundleCache`). `import` and
+  `read_bundle` do not require it and ignore it when present; `patch_def_id` and
+  note values in `tracks/<NNN>.json` remain exact and unmodified.
 
 ## How to back up manually (without tools)
 
@@ -480,8 +519,8 @@ values, and 10 music values byte-for-byte on the source machine.
 
 Storage in PlayerPrefs (`ObscuredPrefs` strings — same codec as above, sharing
 `cryptoKey`, which we never overwrite on import):
-- Draft entry plaintext key: `<ID>MusicSequencer_<saveName>` (e.g.
-  `99054512MusicSequencer_11/18/2025 9:14:15 AM`).
+- Draft entry plaintext key: `<ID>MusicSequencer_<saveName>` (where `<saveName>`
+  is typically a timestamp string like `11/18/2025 9:14:15 AM`).
 - `<ID>MusicSequencerSaveList`: comma-separated `<saveName>` values controlling
   which tracks are listed in the in-game Load menu (9 draft keys on the
   investigated machine, 2
@@ -524,7 +563,9 @@ x86_64 native code):**
   `noteCount, PatchDefId,` then `noteCount` groups of **4 tokens**:
   `MidiNote, Gain, StartIndex, Duration`
   - `PatchDefId` is serialized as a **string** (`[r14+0x20]` string field), e.g.
-    `"75409"`, `"70465"`, `"70391"`.
+    `"75409"`, `"70465"`, `"70391"`. It is a `BundleIDChart` `DefID` — see
+    [Instruments and unlocks](#instruments-and-unlocks-verified) for the full
+    name/prefab mapping.
   - `MidiNote`: integer MIDI pitch (`0`–`127`; `Note` `_midiNote` at `+0x10`,
     `GetOffsetFromC` = `MidiNote % 12`, octave number = `MidiNote//12 - 1` so
     C4 = 60 — matches `GetMidiNoteFromC(offset, octave) = offset + octave*12 + 12`).
@@ -539,6 +580,147 @@ x86_64 native code):**
     trailing comma removed at end of `SerializeSong`). Each layer section is
     emitted in `GetAllNotes()` order (top-to-bottom order as stored — preserved
     verbatim by our parser and serializer).
+
+### Instruments and unlocks (verified)
+
+There are **three different numeric ID namespaces** involved in a Music Sequencer
+layer's instrument — confusing them is why prefab `PatchDefId` values initially
+looked mismatched:
+
+1. **Track CSV `PatchDefId` = `BundleIDChart` `DefID`** (serialized as a string by
+   `MusicSequence.SerializeSequence`). In `MusicSequencerGame`, `patchDefList` and
+   `DownloadPatchPrefab(inDef)` use `BundleIDDef` rows: `inDef` has its prefab
+   asset-name key at `+0x38` and bundle path field at `+0x50` (passed to bundle
+   download), and the loaded GameObject's mixer/sequencer is wired up via
+   `MusicSequencePlaybackController.SetupMixersOnSequencer`.
+2. **Prefab `Path` / asset** (`BundleIDChart` column `Path`, e.g.
+   `Audio/Sequencers/Seq_Harp`), which ships in a Unity asset bundle named
+   `osx_` + `Path` lowercased with `/` replaced by `_` (e.g.
+   `osx_audio_sequencers_seq_harp`). All 10 real prefab assets exist in local
+   `BundleCache` (`*.unity3d`, UnityFS 2021.3.58f1) and were inspected with
+   UnityPy. Each prefab's root GameObject has a
+   `SequencerPatchLocalizedName` MonoBehaviour with a single field
+   `PatchDefId` (string) — and **that** `PatchDefId` is a `LocalizationChart`
+   `DefID` whose `String` column is the English instrument name (verified in
+   `SequencerPatchLocalizedName.get_LocalizedPatchName` disassembly and in
+   `LocalizationChart` rows of key `MiniGame/MusicSequencer/PatchNames/*`).
+3. **`LocalizationChart` display-name `DefID`** (e.g. `75403` = `"Harp"`), distinct
+   from the `BundleIDChart` DefID `75409` that selects the Harp prefab in a track.
+
+#### Verified instrument table
+
+| Track `patch_def_id` (`BundleIDChart` DefID) | Display name (English) | Prefab label loc DefID | Prefab asset (`Path` leaf) | Bundle base name | AudioHelm engine | Unlock (potion DefID → userVar `70542` bit) |
+|---|---|---|---|---|---|---|
+| `70391` | Simple Piano | `70592` | `Seq_Piano` | `osx_audio_sequencers_seq_piano` | Helm synth (`HelmSequencer`), mixer `Piano` | Default unlocked (no potion) |
+| `70465` | Drum Kit | `70593` | `Seq_DrumKit1` | `osx_audio_sequencers_seq_drumkit1` | Sampler (`SampleSequencer` + `Sampler`), 12 keyzones | `70562` → bit 2 |
+| `70466` | Chip Synth | `70594` | `Seq_ChipSynth` | `osx_audio_sequencers_seq_chipsynth` | Helm synth, mixer `ChipSynth` | `70561` → bit 1 |
+| `70467` | Bass | `70591` | `Seq_Bass` | `osx_audio_sequencers_seq_bass` | Helm synth, mixer `Bass` | `70560` → bit 0 |
+| `75398` | Grand Piano | `75397` | `Seq_GrandPiano` | `osx_audio_sequencers_seq_grandpiano` | Sampler, 5 upright-piano keyzones | `75399` → bit 3 |
+| `75405` | Chirping Bells | `75400` | `Seq_Bells` | `osx_audio_sequencers_seq_bells` | Helm synth, mixer `Bells` | `75404` → bit 4 |
+| `75407` | Gritty Brass | `75401` | `Seq_GrittyBrass` | `osx_audio_sequencers_seq_grittybrass` | Helm synth, mixer `GrittyBrass` | `75411` → bit 5 |
+| `75408` | Sunny Synth | `75402` | `Seq_SunnySynth` | `osx_audio_sequencers_seq_sunnysynth` | Helm synth, mixer `SunnySynth` | `75412` → bit 6 |
+| `75409` | Harp | `75403` | `Seq_Harp` | `osx_audio_sequencers_seq_harp` | Helm synth, mixer `Harp` | `75413` → bit 7 |
+| `75410` | Gentle Brass | `75406` | `Seq_SoftBrass` | `osx_audio_sequencers_seq_softbrass` | Helm synth, mixer `SoftBrass` | `75414` → bit 8 |
+
+(`BundleIDChart` also contains `70470` → `MiniGames/MusicSequencer/Test` with
+path `Audio/Sequencers/Test`. It is an unlisted test asset, not one of the 10
+`PatchNames/` display names; the tool labels it `"Test (unlisted test patch)"`.)
+
+All 8 Helm synth patches have a `HelmSequencer` component (channel `1`) and
+`CoreAudioMixerReference` pointing to AudioMixer `MultiSequencer` (defined in
+bundle `osx_audio_mixers_multisequencer`). Two instruments are sample-based
+(`SampleSequencer` + AudioHelm `Sampler`, `mixerName: "MultiSequencer"`):
+
+- **Grand Piano** (`patch_def_id` `75398`): `Sampler` `volumeOverride` = `1.0`,
+  `useNoteOff_` = `1`, 5 keyzones from upright piano samples (`piano_upright_c0`
+  through `c4`, root keys `24`, `36`, `48`, `60`, `72` covering ranges `0–31`,
+  `32–43`, `44–55`, `56–67`, `68–126`).
+- **Drum Kit** (`patch_def_id` `70465`): `Sampler` `volumeOverride` ≈ `0.524`,
+  `useNoteOff_` = `0`, 12 one-shot keyzones. AudioHelm's `GetValidKeyzones`
+  selects keyzones with `minKey <= note <= maxKey` (verified in native code), and
+  `PrepNote` computes pitch ratio relative to `rootKey` (divisor `12.0`):
+
+| Keyzone range (`minKey`–`maxKey`) | `rootKey` | Sample clip in prefab | Prefab mixer group | `.mid` GM percussion note (channel 10) |
+|---|---|---|---|---|
+| `0`–`60` | 60 | `DrumKit01_BD` (bass drum / kick) | `Kick ` | 36 (Kick / Bass Drum 1) |
+| `61`–`61` | 61 | `DrumKit01_SD` (snare) | `Snare` | 38 (Snare) |
+| `62`–`62` | 62 | `DrumKit01_HT` (high tom) | `Snare` (label as in prefab) | 50 (High Tom) |
+| `63`–`63` | 63 | `DrumKit01_MT` (mid tom) | `Toms` | 47 (Low-Mid Tom) |
+| `64`–`64` | 64 | `DrumKit01_LT` (low tom) | `Toms` | 45 (Low Tom) |
+| `65`–`65` | 65 | `DrumKit01_CP` (clap) | `Miscellaneous` | 39 (Hand Clap) |
+| `66`–`66` | 66 | `DrumKit01_RS` (rimshot) | `Miscellaneous` | 37 (Rimshot / Side Stick) |
+| `67`–`67` | 67 | `DrumKit01_CB` (cowbell) | `Miscellaneous` | 56 (Cowbell) |
+| `68`–`68` | 68 | `DrumKit01_CH` (closed hi-hat) | `Cymbals` | 42 (Closed Hi-Hat) |
+| `69`–`69` | 69 | `DrumKit01_OH` (open hi-hat) | `Cymbals` | 46 (Open Hi-Hat) |
+| `70`–`70` | 70 | `DrumKit01_RC` (ride cymbal) | `Cymbals` | 51 (Ride) |
+| `71`–`126` | 71 | `DrumKit01_CC` (crash cymbal) | `Cymbals` | 49 (Crash) |
+
+Note: `midi_note` values in saved tracks are passed to AudioHelm from `Note`
+(`_midiNote` at `+0x10` — `addNoteToCurrentSequencer` passes `Note._midiNote`
+straight into AudioHelm's `AddNote`). On real investigated Drum Kit layers, the
+stored pitches are `0`, `57`, `58`, `59` (which all fall inside the `0–60` keyzone
+range in the static prefab table); AJ's runtime staff/keyzone setup for
+percussion tracks may remap playback further. The tool therefore reports the
+static keyzone table verbatim and **never changes stored pitches** in bundles or
+re-imports. Only `.mid` translates keyzones to standard GM percussion notes.
+
+#### Unlock model (account userVars, potions, and free-instrument list)
+
+- `PotionChart` has 9 rows with `DefName` `MusicSequencer/Unlock/<Name>` (Bass,
+  ChipSynth, DrumKit1, GrandPiano, Bells, GrittyBrass, SunnySynth, Harp, SoftBrass).
+  Each row has `PurchaseOnce = 1`, `StoreCost = 1`, `StoreCurrencyType = 0`, and
+  sets `UserVarRef = 70542`, `UserVarBit` = `0`–`8` (mapping shown in the table
+  above). `Simple Piano` has no unlock potion and is the default unlocked patch.
+- `UserVarsChart` row `70542` is
+  `Minigame/MusicSequencer/UnlockedPatches/Set1` with `Type` = `2` (bitfield).
+  `MusicSequencer.GetPatchUnlockedStatus` calls `Me.GetUserVarBit` with these
+  bits — so unlock state is **server-synced per AJ account**, not tied to the
+  machine's hardware or local plist.
+- `ListChart` row `72487` (`Mastertracks/FreeInstruments`) holds
+  `Refs` = `Potion&75412&75414&75413&75411&75404&75399&70562&70561&70560`
+  (all 9 unlock potions), and `MusicSequencer` `UnlockFreePatches` iterates a
+  list of potion defs and calls `Me.SetUserVar(userVarRef, bit, 1)` for each.
+- **Consequence for Mac → Windows transfer:** log into the same AJ account on
+  Windows and instrument unlocks follow the account automatically. Tracks
+  imported onto a *different* account will retain their exact notes and
+  `patch_def_id` values, but locked instruments depend on what that account has
+  unlocked (unverified in a live Windows client).
+
+#### Auto-title words (`name_def_ids`)
+
+`ListChart` rows `71228`, `71229`, and `71295`
+(`Music_Sequence_Name_Barrel1/2/3`) each hold `Refs` starting with
+`Localization&<defId>...` (30, 51, and 37 IDs respectively — **118 unique
+localization DefIDs** total, all present in `LocalizationChart`). Resolving each
+slash-separated `name_def_ids` element through `LocalizationChart` gives the
+three displayed words (e.g. `72537/72568/72618` → `Cool` + `Cool` + `Composition`
+= `"Cool Cool Composition"`). All 118 word IDs and words are embedded in
+`aj_art_exim.py` and written to `instruments.json`.
+
+#### How local chart caches were read (generalizable to other installs)
+
+AJ's cached chart databases live in `<Application.persistentDataPath>/ChartCache/`
+as ordinary SQLite 3 files (`charts_localized_en.*.db`, `charts_shared.*.db`,
+`charts_bundles_osx.*.db`, etc.; open read-only with `immutable=1`). Each chart
+table has `(data TEXT, id INTEGER, defId TEXT)`:
+
+- `DBSettings` row `defId = "encrypted"` has `data = 'true'`.
+- Both `data` and `defId` cells are `base64` strings of **repeating-key XOR** over
+  UTF-8 bytes (implemented in `ChartDataObject<T>.XorDecrypt` /
+  `XorEncryptOrDecrypt`, verified in IL2CPP disassembly and SQL builder code):
+  - `defId` cell plaintext = `bytes(base64_decode(defId)) XOR repeat("key_id")`
+    (ASCII key string `key_id`), yielding the numeric `DefID` string (e.g.
+    `"75409"`).
+  - `data` cell plaintext = `bytes(base64_decode(data)) XOR repeat("key_" + defId_plaintext)`
+    — i.e. per-row key `"key_"` concatenated with that row's decrypted `defId`
+    string (for a 5-digit ID like `"72847"`, key is `"key_72847"`, 9 bytes).
+  - Decrypted `data` is a single CSV record matching the table's header row
+    (row `id=1` has `data` starting with `DefID,...`, e.g. `LocalizationChart`
+    header `DefID,DefName,String,OverrideStandalone_`). Fields may be quoted with
+    standard CSV quoting.
+- Unity `UnityFS` bundles in `BundleCache/` use LZ4-compressed blocks; `UnityPy`
+  reads prefab GameObjects, MonoBehaviours (via embedded type trees and
+  `MonoScript` class names), and `AudioClip` objects directly.
 
 ### Legacy `.ajart` / `.ajgart` (not used here)
 
