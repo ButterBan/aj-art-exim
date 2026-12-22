@@ -10,10 +10,13 @@ param(
     [ValidateSet("rename", "overwrite", "skip")][string]$OnCollision = "rename",
     [switch]$AllDrafts,
     [switch]$OverwritePaintings,
+    [switch]$NoTracks,
     [switch]$DryRun,
     [string]$CryptoKey = "",
     [string]$DataDir = ""
 )
+
+try { Add-Type -AssemblyName System.IO.Compression } catch { }
 
 $ErrorActionPreference = "Stop"
 
@@ -202,6 +205,66 @@ try {
         return @($base, $thumb)
     }
 
+    function Format-TrackGain($g) {
+        $f = [double]$g
+        if ($f -eq [math]::Floor($f)) {
+            return ([int64]$f).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        }
+        return $f.ToString("G9", [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+
+    function Build-TrackCsv($tObj) {
+        $toks = New-Object System.Collections.Generic.List[string]
+        $ver = 1
+        if ($tObj.PSObject.Properties.Name -contains "version") { $ver = [int]$tObj.version }
+        $toks.Add($ver.ToString())
+        $toks.Add([string]$tObj.name_def_ids)
+        $toks.Add(([int]$tObj.bpm).ToString())
+        $layerCount = 0
+        if ($null -ne $tObj.layers) { $layerCount = $tObj.layers.Count }
+        $toks.Add($layerCount.ToString())
+        $toks.Add(([int]$tObj.song_length).ToString())
+        if ($null -ne $tObj.layers) {
+            foreach ($layer in $tObj.layers) {
+                $noteCount = 0
+                if ($null -ne $layer.notes) { $noteCount = $layer.notes.Count }
+                $toks.Add($noteCount.ToString())
+                $toks.Add([string]$layer.patch_def_id)
+                if ($null -ne $layer.notes) {
+                    foreach ($n in $layer.notes) {
+                        $toks.Add(([int]$n[0]).ToString())
+                        $toks.Add((Format-TrackGain $n[1]))
+                        $toks.Add(([int]$n[2]).ToString())
+                        $toks.Add(([int]$n[3]).ToString())
+                    }
+                }
+            }
+        }
+        return ($toks -join ",")
+    }
+
+    function Encode-TrackPayload([string]$csv) {
+        $utf8 = [System.Text.Encoding]::UTF8.GetBytes($csv)
+        $msOut = New-Object System.IO.MemoryStream
+        try {
+            $gz = New-Object System.IO.Compression.GZipStream($msOut, [System.IO.Compression.CompressionMode]::Compress, $true)
+            try {
+                $gz.Write($utf8, 0, $utf8.Length)
+            } finally {
+                $gz.Dispose()
+            }
+            $gzBytes = $msOut.ToArray()
+            $lenBytes = [BitConverter]::GetBytes([int]$utf8.Length)
+            if (-not [BitConverter]::IsLittleEndian) { [Array]::Reverse($lenBytes) }
+            $all = New-Object byte[] ($gzBytes.Length + 4)
+            [Array]::Copy($lenBytes, 0, $all, 0, 4)
+            [Array]::Copy($gzBytes, 0, $all, 4, $gzBytes.Length)
+            return [Convert]::ToBase64String($all)
+        } finally {
+            $msOut.Dispose()
+        }
+    }
+
     $occupied = @{}
     foreach ($f in [System.IO.Directory]::GetFiles($DataDir)) {
         $fn = [System.IO.Path]::GetFileName($f)
@@ -305,11 +368,80 @@ try {
     $slBytes = [System.Text.Encoding]::UTF8.GetBytes(($mergedList -join ","))
     $slPv = [AjCrypto]::EncValue($slBytes, $slKn, $CryptoKey)
 
+    $tSlKn = "${TargetId}MusicSequencerSaveList"
+    $tSlPk = [AjCrypto]::EncKey($tSlKn, $CryptoKey)
+    $tSlPv = $null
+    $tTargetList = New-Object System.Collections.Generic.List[string]
+    $tPlan = New-Object System.Collections.ArrayList
+    $existingTSlPtText = ""
+    if (-not $NoTracks) {
+        $existingTSlPv = Read-RegStr $tSlPk
+        if ($null -ne $existingTSlPv -and $existingTSlPv -ne "") {
+            $tSlPt = [System.Text.Encoding]::UTF8.GetString([AjCrypto]::DecValue($existingTSlPv, $tSlKn, $CryptoKey))
+            $existingTSlPtText = $tSlPt
+            foreach ($n in $tSlPt.Split(",")) { if ($n -ne "") { $tTargetList.Add($n) } }
+        }
+        $existingTNames = @{}
+        foreach ($n in $tTargetList) { $existingTNames[$n] = $true }
+        foreach ($vn in $reg.GetValueNames()) {
+            try {
+                $dk = [AjCrypto]::DecKey($vn, $CryptoKey)
+                $tprefix = "${TargetId}MusicSequencer_"
+                if ($dk.StartsWith($tprefix) -and $dk.Length -gt $tprefix.Length) {
+                    $existingTNames[$dk.Substring($tprefix.Length)] = $true
+                }
+            } catch { }
+        }
+
+        $tManifest = @()
+        if ($manifest.PSObject.Properties.Name -contains "tracks" -and $null -ne $manifest.tracks) {
+            $tManifest = @($manifest.tracks)
+        }
+        for ($i = 0; $i -lt $tManifest.Count; $i++) {
+            $tm = $tManifest[$i]
+            if (-not $AllDrafts -and -not $tm.in_save_list) { continue }
+            $origName = [string]$tm.name
+            $tjname = "tracks\" + $i.ToString("000") + ".json"
+            if ($tm.PSObject.Properties.Name -contains "file") { $tjname = "tracks\" + $tm.file }
+            $tJsonPath = Join-Path $root $tjname
+            $tObj = Get-Content -LiteralPath $tJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $newName = $origName
+            if ($existingTNames.ContainsKey($newName)) {
+                if ($OnCollision -eq "skip") { continue }
+                elseif ($OnCollision -eq "rename") {
+                    $baseNew = "$origName (Mac)"
+                    $cand = $baseNew
+                    $c = 2
+                    while ($existingTNames.ContainsKey($cand)) { $cand = "$baseNew $c"; $c++ }
+                    $newName = $cand
+                }
+            }
+            $csvText = Build-TrackCsv $tObj
+            $payloadB64 = Encode-TrackPayload $csvText
+            $kn = "${TargetId}MusicSequencer_${newName}"
+            $pv = [AjCrypto]::EncValue([System.Text.Encoding]::ASCII.GetBytes($payloadB64), $kn, $CryptoKey)
+            [void]$tPlan.Add(@{ orig = $origName; new = $newName; kn = $kn; pv = $pv })
+            $existingTNames[$newName] = $true
+        }
+
+        $tMergedList = New-Object System.Collections.Generic.List[string]
+        foreach ($n in $tTargetList) { $tMergedList.Add($n) }
+        foreach ($t in $tPlan) {
+            if (-not $tMergedList.Contains($t.new)) { $tMergedList.Add($t.new) }
+        }
+        if (($tMergedList -join ",") -ne $existingTSlPtText -and $tMergedList.Count -gt 0) {
+            $tSlBytes = [System.Text.Encoding]::UTF8.GetBytes(($tMergedList -join ","))
+            $tSlPv = [AjCrypto]::EncValue($tSlBytes, $tSlKn, $CryptoKey)
+        }
+    }
+
     $summary = [ordered]@{
         target_id = $TargetId
         paintings_to_write = $slotPlan.Count
         masterblocks_to_write = $mbPlan.Count
+        tracks_to_write = $tPlan.Count
         target_saves_list_length = $mergedList.Count
+        target_track_saves_list_length = $(if ($NoTracks) { $null } else { $tMergedList.Count })
     }
     if ($DryRun) {
         $summary.dry_run = $true
@@ -371,6 +503,16 @@ try {
 
     if ($null -eq $undoReg[$slPk]) { $undoReg[$slPk] = (Read-RegStr $slPk) }
     Write-RegStr $slPk $slPv
+
+    foreach ($t in $tPlan) {
+        $pk = [AjCrypto]::EncKey($t.kn, $CryptoKey)
+        if (-not $undoReg.ContainsKey($pk)) { $undoReg[$pk] = (Read-RegStr $pk) }
+        Write-RegStr $pk $t.pv
+    }
+    if (-not $NoTracks -and $null -ne $tSlPv) {
+        if (-not $undoReg.ContainsKey($tSlPk)) { $undoReg[$tSlPk] = (Read-RegStr $tSlPk) }
+        Write-RegStr $tSlPk $tSlPv
+    }
 
     [ordered]@{ registry_strings = $undoReg; files = $undoFiles } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backupDir "undo-manifest.json") -Encoding UTF8

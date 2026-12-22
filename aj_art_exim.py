@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Export and import local Art Studio (2D) and MasterBlocks (3D) drafts for Animal Jam (Play Wild).
+"""Export and import local Art Studio (2D), MasterBlocks (3D), and Music Sequencer tracks for Animal Jam (Play Wild).
 
 Standard library only. Supports macOS source exports and Windows targets via winreg
 (or a JSON registry file for testing / offline inspection).
 """
 
 import argparse
+import array
 import base64
 import datetime
 import hashlib
 import html
 import io
 import json
+import math
 import os
 import plistlib
 import re
@@ -21,6 +23,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import wave
 import zipfile
 import zlib
 
@@ -127,6 +130,392 @@ def dec_value(pv, kn, ck_b64):
     if xxhash32(pt).to_bytes(4, "little") != tr[3:]:
         raise ValueError("xxhash32 mismatch")
     return pt
+
+
+_NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+
+def midi_note_name(midi):
+    m = int(midi)
+    return f"{_NOTE_NAMES[m % 12]}{m // 12 - 1}"
+
+
+def track_step_seconds(bpm):
+    # Game Song.GetSongLengthInSeconds = (SongLength / BPM) * 0.25 * 60.0
+    # 1 grid step = 1 sixteenth note = 1/4 of a quarter-note beat; 16 steps per 4/4 bar.
+    return 15.0 / float(bpm)
+
+
+def format_gain(g):
+    f = float(g)
+    if f.is_integer():
+        return str(int(f))
+    return "%.9g" % f
+
+
+def parse_track_csv(csv_text):
+    toks = csv_text.split(",")
+    if len(toks) < 5:
+        raise ValueError("track CSV has fewer than 5 header tokens")
+    version = int(toks[0])
+    name_def_ids = toks[1]
+    bpm = int(toks[2])
+    num_tracks = int(toks[3])
+    song_length = int(toks[4])
+    if bpm <= 0:
+        raise ValueError(f"invalid track BPM {bpm}")
+    pos = 5
+    layers = []
+    for _ in range(num_tracks):
+        if pos + 2 > len(toks):
+            raise ValueError("truncated track layer header")
+        note_count = int(toks[pos])
+        patch_def_id = toks[pos + 1]
+        pos += 2
+        notes = []
+        for _ in range(note_count):
+            if pos + 4 > len(toks):
+                raise ValueError("truncated note tokens")
+            midi = int(toks[pos])
+            gain = float(toks[pos + 1])
+            start = int(toks[pos + 2])
+            dur = int(toks[pos + 3])
+            notes.append([midi, gain, start, dur])
+            pos += 4
+        layers.append({"patch_def_id": patch_def_id, "notes": notes})
+    if pos != len(toks):
+        raise ValueError(f"unexpected leftover track tokens: {len(toks) - pos}")
+    return {
+        "version": version,
+        "name_def_ids": name_def_ids,
+        "bpm": bpm,
+        "num_tracks": num_tracks,
+        "song_length": song_length,
+        "layers": layers,
+    }
+
+
+def serialize_track_csv(obj):
+    layers = obj["layers"]
+    toks = [
+        str(int(obj.get("version", 1))),
+        str(obj["name_def_ids"]),
+        str(int(obj["bpm"])),
+        str(len(layers)),
+        str(int(obj["song_length"])),
+    ]
+    for layer in layers:
+        notes = layer["notes"]
+        toks.append(str(len(notes)))
+        toks.append(str(layer["patch_def_id"]))
+        for n in notes:
+            toks.extend([str(int(n[0])), format_gain(n[1]), str(int(n[2])), str(int(n[3]))])
+    return ",".join(toks)
+
+
+def decode_track_payload(payload_pt):
+    # payload_pt is the plaintext string (bytes) of the ObscuredPrefs value:
+    # base64( uint32LE(utf8_byte_length) + gzip(utf8_csv) )
+    if isinstance(payload_pt, str):
+        payload_pt = payload_pt.encode("ascii")
+    raw = base64.b64decode(bytes(payload_pt))
+    if len(raw) < 5:
+        raise ValueError("track payload too short")
+    (ulen,) = struct.unpack_from("<I", raw, 0)
+    csv_bytes = zlib.decompress(raw[4:], 16 + zlib.MAX_WBITS)
+    if len(csv_bytes) != ulen:
+        raise ValueError(f"track uncompressed length mismatch: {len(csv_bytes)} != {ulen}")
+    return csv_bytes.decode("utf-8")
+
+
+def encode_track_payload(csv_text):
+    # Returns the ASCII bytes of the base64 string stored by TextCompressor.Compress
+    # (4-byte LE uncompressed length prefix + gzip level 6 with MTIME=0, OS byte 0x13).
+    csv_bytes = csv_text.encode("utf-8")
+    comp = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    gz = bytearray(comp.compress(csv_bytes) + comp.flush())
+    gz[9] = 0x13
+    raw = struct.pack("<I", len(csv_bytes)) + bytes(gz)
+    return base64.b64encode(raw)
+
+
+def track_to_human_json(name, in_save_list, obj):
+    bpm = int(obj["bpm"])
+    step_s = track_step_seconds(bpm)
+    layers_out = []
+    for li, layer in enumerate(obj["layers"]):
+        notes_out = []
+        for n in layer["notes"]:
+            midi = min(127, max(0, int(n[0])))
+            gain, start, dur = float(n[1]), int(n[2]), int(n[3])
+            notes_out.append({
+                "midi_note": midi,
+                "note_name": midi_note_name(midi),
+                "gain": gain,
+                "start_step": start,
+                "duration_steps": dur,
+                "start_seconds": round(start * step_s, 6),
+                "duration_seconds": round(dur * step_s, 6),
+            })
+        layers_out.append({
+            "layer_index": li,
+            "patch_def_id": str(layer["patch_def_id"]),
+            "note_count": len(notes_out),
+            "notes": notes_out,
+        })
+    return {
+        "format": "aj-music-track-human/1",
+        "name": name,
+        "in_game_save_list": bool(in_save_list),
+        "bpm": bpm,
+        "time_unit_note": "start_step and duration_steps are sixteenth-note steps (4 steps per quarter-note beat, 16 steps per 4/4 bar).",
+        "song_length_steps": int(obj["song_length"]),
+        "duration_seconds": round(int(obj["song_length"]) * step_s, 6),
+        "name_def_ids": str(obj["name_def_ids"]),
+        "name_def_id_list": [int(x) if x.isdigit() else x for x in str(obj["name_def_ids"]).split("/") if x != ""],
+        "layer_count": len(layers_out),
+        "total_notes": sum(l["note_count"] for l in layers_out),
+        "layers": layers_out,
+        "raw_csv": serialize_track_csv(obj),
+    }
+
+
+def _midi_varlen(value):
+    value = int(value)
+    out = [value & 0x7F]
+    value >>= 7
+    while value:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    return bytes(reversed(out))
+
+
+def _midi_meta(meta_type, data):
+    return b"\xff" + bytes([meta_type]) + _midi_varlen(len(data)) + data
+
+
+def write_track_midi(obj, ppq=96):
+    # Standard MIDI File format 1: tempo track + one MIDI track per Music Sequencer layer.
+    # 1 game step = 16th note = ppq/4 ticks (24 ticks at ppq=96).
+    bpm = max(1, int(obj["bpm"]))
+    ticks_per_step = ppq // 4
+    chunks = []
+
+    tempo_list = [
+        (0, 0, _midi_meta(0x58, bytes([4, 2, 24, 8]))),
+        (0, 1, _midi_meta(0x51, int(round(60000000.0 / bpm)).to_bytes(3, "big"))),
+    ]
+    tempo_list.sort(key=lambda e: (e[0], e[1]))
+    tdata = bytearray()
+    last = 0
+    for tick, _, ev in tempo_list:
+        tdata += _midi_varlen(tick - last) + ev
+        last = tick
+    tdata += _midi_varlen(0) + _midi_meta(0x2F, b"")
+    chunks.append(bytes(tdata))
+
+    gm_programs = (0, 24, 25, 32, 40, 56, 12, 80)
+    for li, layer in enumerate(obj["layers"]):
+        events = []
+        prog = gm_programs[li % len(gm_programs)]
+        for ni, n in enumerate(layer["notes"]):
+            midi = min(127, max(0, int(n[0])))
+            gain = float(n[1])
+            start = int(n[2])
+            dur = int(n[3])
+            if dur <= 0:
+                continue
+            vel = min(127, max(1, int(round(gain * 110.0))))
+            t_on = max(0, start) * ticks_per_step
+            t_off = max(0, start + dur) * ticks_per_step
+            events.append((t_off, 0, ni, bytes([0x80 | (li % 16), midi, 0])))
+            events.append((t_on, 1, ni, bytes([0x90 | (li % 16), midi, vel])))
+        events.sort(key=lambda e: (e[0], e[1], e[2]))
+        ch_name = f"Layer {li + 1} (Patch {layer['patch_def_id']})".encode("utf-8")[:120]
+        mdata = bytearray()
+        mdata += _midi_varlen(0) + _midi_meta(0x03, ch_name)
+        mdata += _midi_varlen(0) + bytes([0xC0 | (li % 16), prog])
+        last = 0
+        for tick, _, _, ev in events:
+            mdata += _midi_varlen(tick - last) + ev
+            last = tick
+        mdata += _midi_varlen(0) + _midi_meta(0x2F, b"")
+        chunks.append(bytes(mdata))
+
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, len(chunks), ppq)
+    return header + b"".join(b"MTrk" + struct.pack(">I", len(c)) + c for c in chunks)
+
+
+def render_track_wav(obj, sample_rate=22050):
+    # Synthesized musical preview using simple oscillators (not AJ's AudioHelm instrument patches).
+    bpm = max(1, int(obj["bpm"]))
+    step_s = track_step_seconds(bpm)
+    max_end = max((int(n[2]) + int(n[3]) for l in obj["layers"] for n in l["notes"]), default=0)
+    total_steps = max(int(obj["song_length"]), max_end, 1)
+    dur_total = total_steps * step_s + 0.4
+    n_total = int(dur_total * sample_rate)
+    mix = array.array("d", [0.0]) * n_total
+
+    tables = []
+    tsize = 2048
+    for kind in range(4):
+        tbl = []
+        for i in range(tsize):
+            ph = i / tsize
+            if kind == 0:  # warm triangle-ish sine
+                v = math.sin(2 * math.pi * ph) + 0.25 * math.sin(4 * math.pi * ph) + 0.1 * math.sin(6 * math.pi * ph)
+            elif kind == 1:  # soft saw/brass
+                v = sum(math.sin(2 * math.pi * k * ph) / k for k in range(1, 7)) * 0.7
+            elif kind == 2:  # bell / pluck harmonics
+                v = math.sin(2 * math.pi * ph) + 0.45 * math.sin(2 * math.pi * 2 * ph) + 0.3 * math.sin(2 * math.pi * 3 * ph) + 0.15 * math.sin(2 * math.pi * 5 * ph)
+            else:  # mellow square/chip
+                v = sum(math.sin(2 * math.pi * k * ph) / k for k in range(1, 10, 2)) * 0.8
+            tbl.append(v)
+        tables.append(tbl)
+
+    for li, layer in enumerate(obj["layers"]):
+        tbl = tables[li % len(tables)]
+        for n in layer["notes"]:
+            midi = min(127, max(0, int(n[0])))
+            gain = max(0.0, float(n[1]))
+            start = max(0, int(n[2]))
+            dur = max(1, int(n[3]))
+            if midi < 20:
+                # ultra-low note values (e.g. percussion-row indices) -> short percussive click tone
+                freq = 110.0 + midi * 3.0
+                dur_s = min(0.14, dur * step_s)
+            else:
+                freq = 440.0 * (2.0 ** ((midi - 69) / 12.0))
+                dur_s = dur * step_s
+            s0 = int(round(start * step_s * sample_rate))
+            ns = max(32, int(round(dur_s * sample_rate)))
+            if s0 >= n_total:
+                continue
+            ns = min(ns, n_total - s0)
+            amp = min(0.25, 0.16 * gain)
+            attack = min(int(0.008 * sample_rate), ns // 4)
+            release = min(int(0.09 * sample_rate), ns // 2)
+            ph_inc = freq * tsize / sample_rate
+            ph = 0.0
+            for j in range(ns):
+                env = 1.0
+                if attack > 0 and j < attack:
+                    env = j / attack
+                if release > 0 and j > ns - release:
+                    rel_env = max(0.0, (ns - j) / release)
+                    env = env * rel_env
+                idx = int(ph) & (tsize - 1)
+                mix[s0 + j] += tbl[idx] * (amp * env)
+                ph += ph_inc
+
+    peak = max((abs(x) for x in mix), default=0.0)
+    scale = (32767.0 * 0.88 / peak) if peak > 0 else 1.0
+    pcm = array.array("h", (int(max(-32768, min(32767, x * scale))) for x in mix))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+_PIANO_COLORS = (
+    (32, 132, 224), (232, 96, 56), (52, 172, 96), (188, 78, 204),
+    (236, 176, 32), (32, 182, 182), (220, 70, 120), (120, 120, 200),
+)
+
+
+def render_track_pianoroll(obj, width=1100, height=380):
+    # Piano-roll image: time (steps) on X, MIDI pitch on Y, bar lines every 16 steps.
+    bg = (248, 249, 252, 255)
+    canvas = bytearray(bg * (width * height))
+    left, right, top, bottom = 46, width - 16, 16, height - 34
+    notes = [n for l in obj["layers"] for n in l["notes"]]
+    main_pitches = [min(127, max(0, int(n[0]))) for n in notes if int(n[0]) >= 24]
+    low_pitches = [n for n in notes if int(n[0]) < 24]
+    if main_pitches:
+        lo, hi = min(main_pitches), max(main_pitches)
+        pmin, pmax = max(0, lo - 2), min(127, hi + 2)
+        if pmax - pmin < 20:
+            mid = (lo + hi) // 2
+            pmin, pmax = max(0, mid - 10), min(127, mid + 10)
+    elif low_pitches:
+        pmin, pmax = 0, 24
+    else:
+        pmin, pmax = 48, 72
+    max_end = max((int(n[2]) + int(n[3]) for n in notes), default=0)
+    total_steps = max(int(obj["song_length"]), max_end, 16)
+    pw = right - left
+    has_low_band = bool(low_pitches and main_pitches)
+    bottom_main = bottom - 30 if has_low_band else bottom
+    ph = bottom_main - top
+
+    # bar and beat grid lines
+    for s in range(0, total_steps + 1):
+        x = left + int(s * pw / total_steps)
+        if x >= right:
+            break
+        if s % 16 == 0:
+            col = (170, 176, 190, 255)
+        elif s % 4 == 0:
+            col = (224, 227, 234, 255)
+        else:
+            continue
+        for y in range(top, bottom):
+            p = (y * width + x) * 4
+            canvas[p:p + 4] = bytes(col)
+
+    # octave lines (C notes) within main staff region
+    for m in range(pmin, pmax + 1):
+        if m % 12 == 0:
+            y = bottom_main - int(((m - pmin + 0.5) / (pmax - pmin + 1)) * ph)
+            for x in range(left, right):
+                p = (y * width + x) * 4
+                canvas[p:p + 4] = bytes((214, 218, 228, 255))
+
+    def fill_rect(x0, y0, x1, y1, rgb):
+        x0 = max(left, min(right - 1, x0)); x1 = max(left, min(right, x1))
+        y0 = max(top, min(bottom - 1, y0)); y1 = max(top, min(bottom, y1))
+        if x1 <= x0 or y1 <= y0:
+            return
+        row = bytes((rgb[0], rgb[1], rgb[2], 255)) * (x1 - x0)
+        for y in range(y0, y1):
+            s = (y * width + x0) * 4
+            canvas[s:s + len(row)] = row
+
+    if has_low_band:
+        for x in range(left, right):
+            p = (bottom_main * width + x) * 4
+            canvas[p:p + 4] = bytes((150, 155, 170, 255))
+
+    for li, layer in enumerate(obj["layers"]):
+        col = _PIANO_COLORS[li % len(_PIANO_COLORS)]
+        for n in layer["notes"]:
+            raw_m = min(127, max(0, int(n[0])))
+            st, du = max(0, int(n[2])), max(1, int(n[3]))
+            x0 = left + int(st * pw / total_steps)
+            x1 = left + int((st + du) * pw / total_steps)
+            if has_low_band and raw_m < 24:
+                y0 = bottom_main + 6 + (raw_m % 3) * 6
+                fill_rect(x0, y0, max(x0 + 2, x1 - 1), y0 + 4, col)
+                continue
+            m = min(pmax, max(pmin, raw_m))
+            y_top = bottom_main - int(((m - pmin + 1) / (pmax - pmin + 1)) * ph)
+            y_bot = bottom_main - int(((m - pmin) / (pmax - pmin + 1)) * ph)
+            fill_rect(x0, y_top, max(x0 + 2, x1 - 1), max(y_top + 4, y_bot), col)
+
+    # legend color swatches along bottom margin (layer order)
+    for li in range(min(len(obj["layers"]), 16)):
+        col = _PIANO_COLORS[li % len(_PIANO_COLORS)]
+        x0 = left + li * 26
+        for y in range(height - 24, height - 12):
+            s = (y * width + x0) * 4
+            canvas[s:s + 72] = bytes((col[0], col[1], col[2], 255)) * 18
+
+    return write_png_rgba(width, height, canvas)
 
 
 class JsonPrefs:
@@ -266,10 +655,11 @@ def detect_source_id(data_dir, source_strings):
             kn = dec_key(pk, ck)
         except Exception:
             continue
-        if kn.endswith("MasterblockSaveList"):
-            sid = kn[:-len("MasterblockSaveList")]
-            if sid.isdigit():
-                candidates.setdefault(sid, [0, 0])[1] += 1
+        for suffix in ("MasterblockSaveList", "MusicSequencerSaveList"):
+            if kn.endswith(suffix):
+                sid = kn[:-len(suffix)]
+                if sid.isdigit():
+                    candidates.setdefault(sid, [0, 0])[1] += 1
     if not candidates:
         raise RuntimeError("no local ArtStudio or MasterBlocks saves found to auto-detect source ID")
     best = sorted(candidates.items(), key=lambda kv: (kv[1][0], kv[1][1]), reverse=True)[0]
@@ -382,6 +772,48 @@ def collect_source_export(data_dir, source_strings, source_id, all_drafts=True):
             "json_bytes": json.dumps(rec["json_obj"], separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
         })
 
+    t_listed_names = []
+    tsl_kn = f"{source_id}MusicSequencerSaveList"
+    tsl_rec = key_map.get(tsl_kn)
+    if tsl_rec:
+        tsl_text = dec_value(tsl_rec[1], tsl_kn, ck).decode("utf-8")
+        t_listed_names = [n for n in tsl_text.split(",") if n]
+
+    t_drafts = {}
+    t_prefix = f"{source_id}MusicSequencer_"
+    for kn, (pk, val) in key_map.items():
+        if kn.startswith(t_prefix):
+            name = kn[len(t_prefix):]
+            if not name:
+                continue
+            pt = dec_value(val, kn, ck)
+            csv_text = decode_track_payload(pt)
+            obj = parse_track_csv(csv_text)
+            if serialize_track_csv(obj) != csv_text or encode_track_payload(csv_text) != pt:
+                raise RuntimeError(f"track round-trip mismatch for {name}")
+            t_drafts[name] = obj
+
+    t_ordered = [n for n in t_listed_names if n in t_drafts]
+    for n in sorted(t_drafts):
+        if n not in t_ordered:
+            t_ordered.append(n)
+
+    tracks = []
+    for n in t_ordered:
+        obj = t_drafts[n]
+        obj_with_name = dict(obj, format="aj-music-track/1", name=n)
+        jb = json.dumps(obj_with_name, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        tracks.append({
+            "name": n,
+            "in_save_list": n in t_listed_names,
+            "bpm": obj["bpm"],
+            "song_length": obj["song_length"],
+            "num_tracks": obj["num_tracks"],
+            "note_count": sum(len(l["notes"]) for l in obj["layers"]),
+            "json_obj": obj_with_name,
+            "json_bytes": jb,
+        })
+
     manifest = {
         "format": "aj-art-exim/1",
         "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -394,15 +826,27 @@ def collect_source_export(data_dir, source_strings, source_id, all_drafts=True):
             {k: v for k, v in mb.items() if k != "json_bytes"}
             for mb in masterblocks
         ],
+        "tracks": [
+            {k: v for k, v in t.items() if k not in ("json_bytes", "json_obj")}
+            for t in tracks
+        ],
         "source_save_list_count": len(listed_names),
+        "source_track_save_list_count": len(t_listed_names),
     }
-    return manifest, paintings, masterblocks
+    return manifest, paintings, masterblocks, tracks
 
 
-def write_bundle(out_path, manifest, paintings, masterblocks):
+def write_bundle(out_path, manifest, paintings, masterblocks, tracks=None):
+    if tracks is None:
+        tracks = []
+
     def write_to_root(root):
-        os.makedirs(os.path.join(root, "paintings"), exist_ok=True)
-        os.makedirs(os.path.join(root, "masterblocks"), exist_ok=True)
+        if paintings:
+            os.makedirs(os.path.join(root, "paintings"), exist_ok=True)
+        if masterblocks:
+            os.makedirs(os.path.join(root, "masterblocks"), exist_ok=True)
+        if tracks:
+            os.makedirs(os.path.join(root, "tracks"), exist_ok=True)
         with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
         for p in paintings:
@@ -416,6 +860,11 @@ def write_bundle(out_path, manifest, paintings, masterblocks):
             with open(os.path.join(root, "masterblocks", fname), "wb") as f:
                 f.write(mb["json_bytes"])
             manifest["masterblocks"][i]["file"] = fname
+        for i, t in enumerate(tracks):
+            fname = f"{i:03d}.json"
+            with open(os.path.join(root, "tracks", fname), "wb") as f:
+                f.write(t["json_bytes"])
+            manifest["tracks"][i]["file"] = fname
         with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
 
@@ -447,7 +896,7 @@ def read_bundle(bundle_path):
         with open(os.path.join(root, "manifest.json"), "r", encoding="utf-8") as f:
             manifest = json.load(f)
         paintings = []
-        for pm in manifest["paintings"]:
+        for pm in manifest.get("paintings", []):
             with open(os.path.join(root, "paintings", pm["filename"]), "rb") as f:
                 data = f.read()
             thumb_data = None
@@ -456,12 +905,18 @@ def read_bundle(bundle_path):
                     thumb_data = f.read()
             paintings.append({**pm, "data": data, "thumb_data": thumb_data})
         masterblocks = []
-        for i, mm in enumerate(manifest["masterblocks"]):
+        for i, mm in enumerate(manifest.get("masterblocks", [])):
             fname = mm.get("file") or f"{i:03d}.json"
             with open(os.path.join(root, "masterblocks", fname), "rb") as f:
                 jb = f.read()
             masterblocks.append({**mm, "json_bytes": jb})
-        return manifest, paintings, masterblocks
+        tracks = []
+        for i, tm in enumerate(manifest.get("tracks", [])):
+            fname = tm.get("file") or f"{i:03d}.json"
+            with open(os.path.join(root, "tracks", fname), "rb") as f:
+                jb = f.read()
+            tracks.append({**tm, "json_bytes": jb, "json_obj": json.loads(jb.decode("utf-8"))})
+        return manifest, paintings, masterblocks, tracks
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -469,7 +924,8 @@ def read_bundle(bundle_path):
 
 def plan_and_run_import(manifest, paintings, masterblocks, prefs, data_dir, target_id=None,
                         on_collision="rename", all_drafts=False, overwrite_paintings=False,
-                        dry_run=False, create_crypto_key=False, backup_dir=None, crypto_key=None):
+                        dry_run=False, create_crypto_key=False, backup_dir=None, crypto_key=None,
+                        tracks=None, include_tracks=True):
     source_id = str(manifest["source_id"])
     target_id = str(target_id or source_id)
 
@@ -593,6 +1049,67 @@ def plan_and_run_import(manifest, paintings, masterblocks, prefs, data_dir, targ
     if dec_value(sl_pv, sl_kn, ck_b64) != sl_bytes:
         raise RuntimeError("internal round-trip verification failed for MasterblockSaveList")
 
+    tracks = tracks if tracks is not None else []
+    t_sl_kn = f"{target_id}MusicSequencerSaveList"
+    t_sl_enc_name = enc_key(t_sl_kn, ck_b64)
+    existing_tsl_val = prefs.get_str(t_sl_enc_name) if include_tracks else None
+    t_target_list = []
+    if include_tracks and existing_tsl_val is not None:
+        t_sl_plain = dec_value(existing_tsl_val, t_sl_kn, ck_b64).decode("utf-8")
+        t_target_list = [n for n in t_sl_plain.split(",") if n]
+
+    existing_t_names = set(t_target_list)
+    if include_tracks:
+        t_prefix_target = f"{target_id}MusicSequencer_"
+        for name in list(used_names):
+            try:
+                dk = dec_key(name, ck_b64)
+            except Exception:
+                continue
+            if dk.startswith(t_prefix_target) and dk[len(t_prefix_target):]:
+                existing_t_names.add(dk[len(t_prefix_target):])
+
+    t_plan = []
+    t_planned_names = set(existing_t_names)
+    if include_tracks:
+        for t in tracks:
+            if not all_drafts and not t.get("in_save_list", True):
+                continue
+            orig_name = t["name"]
+            t_obj = t["json_obj"]
+            if orig_name in t_planned_names:
+                if on_collision == "skip":
+                    continue
+                elif on_collision == "rename":
+                    base_new = f"{orig_name} (Mac)"
+                    cand = base_new
+                    n = 2
+                    while cand in t_planned_names:
+                        cand = f"{base_new} {n}"
+                        n += 1
+                    new_name = cand
+                elif on_collision == "overwrite":
+                    new_name = orig_name
+                else:
+                    raise ValueError(f"unknown collision policy {on_collision}")
+            else:
+                new_name = orig_name
+            csv_text = serialize_track_csv(t_obj)
+            payload_b = encode_track_payload(csv_text)
+            kn = f"{target_id}MusicSequencer_{new_name}"
+            pv = enc_value(payload_b, kn, ck_b64)
+            if dec_value(pv, kn, ck_b64) != payload_b or decode_track_payload(dec_value(pv, kn, ck_b64)) != csv_text:
+                raise RuntimeError("internal round-trip verification failed for MusicSequencer track value")
+            t_plan.append((orig_name, new_name, kn, pv))
+            t_planned_names.add(new_name)
+
+    t_merged_sl = list(t_target_list)
+    for _, new_name, _, _ in t_plan:
+        if new_name not in t_merged_sl:
+            t_merged_sl.append(new_name)
+    t_sl_bytes = ",".join(t_merged_sl).encode("utf-8")
+    t_sl_pv = enc_value(t_sl_bytes, t_sl_kn, ck_b64) if include_tracks else None
+
     writes_reg = []
     for p, t_slot in slot_plan:
         fname, tname = painting_names(target_id, t_slot)
@@ -616,16 +1133,21 @@ def plan_and_run_import(manifest, paintings, masterblocks, prefs, data_dir, targ
             writes_reg.append(("__FILE__" + tpath, p["thumb_data"]))
 
     writes_reg_mb = [(enc_key(kn, ck_b64), pv) for _, _, kn, pv in mb_plan]
-    non_list_reg = [(pk, pv) for pk, pv in writes_reg if not pk.startswith("__FILE__")] + writes_reg_mb
-    sl_write = (sl_enc_name, sl_pv) if sl_pv != existing_sl_val else None
+    writes_reg_t = [(enc_key(kn, ck_b64), pv) for _, _, kn, pv in t_plan]
+    non_list_reg = [(pk, pv) for pk, pv in writes_reg if not pk.startswith("__FILE__")] + writes_reg_mb + writes_reg_t
+    sl_write = (sl_enc_name, sl_pv) if (sl_pv != existing_sl_val and mb_plan) else None
+    t_sl_write = (t_sl_enc_name, t_sl_pv) if (include_tracks and t_sl_pv != existing_tsl_val) else None
 
     summary = {
         "target_id": target_id,
         "paintings_to_write": len(slot_plan),
         "masterblocks_to_write": len(mb_plan),
+        "tracks_to_write": len(t_plan),
         "target_saves_list_length": len(merged_sl),
+        "target_track_saves_list_length": len(t_merged_sl) if include_tracks else None,
         "paintings_mapping": [(int(p["slot"]), t_slot) for p, t_slot in slot_plan],
         "masterblocks_renamed": [(o, n) for o, n, _, _ in mb_plan if o != n],
+        "tracks_renamed": [(o, n) for o, n, _, _ in t_plan if o != n],
     }
     if dry_run:
         summary["dry_run"] = True
@@ -639,7 +1161,7 @@ def plan_and_run_import(manifest, paintings, masterblocks, prefs, data_dir, targ
     os.makedirs(backup_dir, exist_ok=True)
     backup_manifest = {"registry_strings": {}, "files": {}}
 
-    reg_items_all = non_list_reg + ([sl_write] if sl_write else [])
+    reg_items_all = non_list_reg + ([sl_write] if sl_write else []) + ([t_sl_write] if t_sl_write else [])
     if create_crypto_key and not prefs.get_str(CRYPTO_KEY_PREF_NAME) and not crypto_key:
         reg_items_all.append((CRYPTO_KEY_PREF_NAME, ck_b64))
         summary["created_crypto_key"] = True
@@ -670,6 +1192,8 @@ def plan_and_run_import(manifest, paintings, masterblocks, prefs, data_dir, targ
         prefs.set_str(pk, pv)
     if sl_write:
         prefs.set_str(sl_write[0], sl_write[1])
+    if t_sl_write:
+        prefs.set_str(t_sl_write[0], t_sl_write[1])
     if create_crypto_key and not prefs.get_str(CRYPTO_KEY_PREF_NAME) and not crypto_key:
         prefs.set_str(CRYPTO_KEY_PREF_NAME, ck_b64)
     prefs.flush()
@@ -837,7 +1361,7 @@ def composite_layers(layers_bytes):
 
 
 def flatten_bundle(bundle_path, out_dir):
-    manifest, paintings, _ = read_bundle(bundle_path)
+    manifest, paintings, _, _ = read_bundle(bundle_path)
     os.makedirs(out_dir, exist_ok=True)
     written = []
     for p in paintings:
@@ -945,13 +1469,15 @@ def _safe_filename(s):
     return cleaned[:120] or "draft"
 
 
-def write_human_export(out_dir, manifest, paintings, masterblocks):
+def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, include_audio=True):
+    tracks = tracks if tracks is not None else []
     os.makedirs(out_dir, exist_ok=True)
     paintings_root = os.path.join(out_dir, "paintings")
     layers_root = os.path.join(paintings_root, "layers")
     thumbs_root = os.path.join(paintings_root, "thumbnails")
     mb_root = os.path.join(out_dir, "masterblocks")
-    for d in (paintings_root, layers_root, thumbs_root, mb_root):
+    tr_root = os.path.join(out_dir, "tracks")
+    for d in (paintings_root, layers_root, thumbs_root, mb_root, tr_root):
         os.makedirs(d, exist_ok=True)
 
     rel_paintings = []
@@ -1011,6 +1537,43 @@ def write_human_export(out_dir, manifest, paintings, masterblocks):
             "preview_png": png_rel,
         })
 
+    rel_tracks = []
+    for idx, t in enumerate(tracks):
+        obj = t["json_obj"]
+        name = t["name"]
+        safe = _safe_filename(name)
+        base_name = f"{idx:03d}_{safe}"
+        json_rel = f"tracks/{base_name}.json"
+        mid_rel = f"tracks/{base_name}.mid"
+        wav_rel = f"tracks/{base_name}.wav" if include_audio else None
+        png_rel = f"tracks/{base_name}.png"
+
+        hobj = track_to_human_json(name, bool(t.get("in_save_list", True)), obj)
+        with open(os.path.join(out_dir, json_rel), "w", encoding="utf-8") as jf:
+            jf.write(json.dumps(hobj, indent=2, ensure_ascii=False) + "\n")
+        with open(os.path.join(out_dir, mid_rel), "wb") as mf:
+            mf.write(write_track_midi(obj))
+        with open(os.path.join(out_dir, png_rel), "wb") as pf:
+            pf.write(render_track_pianoroll(obj))
+        if include_audio:
+            with open(os.path.join(out_dir, wav_rel), "wb") as wf:
+                wf.write(render_track_wav(obj))
+
+        rel_tracks.append({
+            "name": name,
+            "in_game_save_list": bool(t.get("in_save_list", True)),
+            "bpm": obj["bpm"],
+            "duration_seconds": hobj["duration_seconds"],
+            "song_length_steps": hobj["song_length_steps"],
+            "layer_count": hobj["layer_count"],
+            "total_notes": hobj["total_notes"],
+            "layers": [{"layer_index": l["layer_index"], "patch_def_id": l["patch_def_id"], "note_count": l["note_count"]} for l in hobj["layers"]],
+            "json_file": json_rel,
+            "midi_file": mid_rel,
+            "wav_file": wav_rel,
+            "piano_roll_png": png_rel,
+        })
+
     catalog = {
         "format": "aj-art-exim-human-readable/1",
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1019,10 +1582,14 @@ def write_human_export(out_dir, manifest, paintings, masterblocks):
             "Paintings: flattened full-resolution PNGs in paintings/, game thumbnails in paintings/thumbnails/, and original lossless layer PNGs in paintings/layers/.",
             "Layer PNGs are listed top-to-bottom (Layer001.png is the topmost layer). Stack them from bottom to top for full compositing.",
             "MasterBlocks: each JSON has 'positions' (grid x,y,z coordinates) and 'colors' (parallel RGBA colors r,g,b,a 0-255) plus 'rotation' and 'flags'. The .png next to it is an approximate 3D preview.",
-            "No Animal Jam installation or proprietary tools are required to view these files.",
+            "Tracks (Music Sequencer): each .json has BPM, song_length_steps (sixteenth-note steps; seconds = steps / BPM * 0.25 * 60), name_def_ids (3 slash-separated name-part DefIds forming AJ's auto-generated title), and per-layer notes (midi_note, note_name, gain, start_step, duration_steps, and seconds equivalents), plus raw_csv (the exact uncompressed AJ track string).",
+            "Track .mid files are standard multi-track MIDI files playable in any DAW/media player (tempo from BPM, 96 PPQ = 24 ticks per game step, velocity = clamp(round(gain*110),1,127)).",
+            "Track .wav files are simple synthesized audio previews generated with basic oscillators — they are NOT Animal Jam's exact instrument sounds. The .png files are piano-roll charts. Re-import into Play Wild uses the machine-compatible export bundle (import reads the bundle JSON for exact re-creation).",
+            "No Animal Jam installation or proprietary tools are required to view, play, or read these files.",
         ],
         "paintings": rel_paintings,
         "masterblocks": rel_mb,
+        "tracks": rel_tracks,
     }
     with open(os.path.join(out_dir, "index.json"), "w", encoding="utf-8") as f:
         json.dump(catalog, f, indent=2, ensure_ascii=False)
@@ -1036,43 +1603,74 @@ def write_human_export(out_dir, manifest, paintings, masterblocks):
     parts = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
-        "<title>Animal Jam Art Archive</title>",
+        "<title>Animal Jam Art and Music Archive</title>",
         "<style>",
         "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;margin:24px;background:#f7f8fa;color:#222}",
         "h1,h2{margin-bottom:6px}p.sub{color:#555;margin-top:0}",
         ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px}",
+        ".tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:18px}",
         ".card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.06)}",
         ".card img{width:100%;height:auto;display:block;background:#eee;border:1px solid #eee}",
+        ".card audio{width:100%;margin:8px 0 4px}",
         ".meta{font-size:13px;color:#444;margin-top:8px;line-height:1.5}",
         "a{color:#1565c0;text-decoration:none}a:hover{text-decoration:underline}",
         "</style></head><body>",
-        "<h1>Animal Jam Art Archive</h1>",
+        "<h1>Animal Jam Art and Music Archive</h1>",
         f'<p class="sub">Exported from local Animal Jam (Play Wild) saves on {esc(catalog["created_at"])} — '
-        f'{len(rel_paintings)} paintings and {len(rel_mb)} MasterBlocks drafts. Open any image or JSON directly.</p>',
-        "<h2>Paintings (2D)</h2><div class=\"grid\">",
+        f'{len(rel_paintings)} paintings, {len(rel_mb)} MasterBlocks drafts, and {len(rel_tracks)} music tracks. '
+        f'Open any image, audio, MIDI, or JSON file directly.</p>',
     ]
-    for p in rel_paintings:
-        parts.append("<div class=\"card\">")
-        parts.append(f'<a href="{q(p["flattened_png"])}"><img loading="lazy" src="{q(p["flattened_png"])}" alt="slot {p["slot"]}"></a>')
-        parts.append(f'<div class="meta"><strong>Slot {p["slot"]}</strong> — {p["layers_count"]} layers<br>')
-        parts.append(f'<a href="{q(p["flattened_png"])}">Full-resolution PNG</a>')
-        if p.get("thumbnail_png"):
-            parts.append(f' | <a href="{q(p["thumbnail_png"])}">Thumbnail</a>')
-        parts.append("<br>Original layers (top to bottom): ")
-        parts.append(", ".join(f'<a href="{q(lp)}">L{i+1:03d}</a>' for i, lp in enumerate(p["original_layer_pngs_top_to_bottom"])))
-        parts.append("</div></div>")
+    if rel_paintings:
+        parts.append("<h2>Paintings (2D)</h2><div class=\"grid\">")
+    if rel_paintings:
+        for p in rel_paintings:
+            parts.append("<div class=\"card\">")
+            parts.append(f'<a href="{q(p["flattened_png"])}"><img loading="lazy" src="{q(p["flattened_png"])}" alt="slot {p["slot"]}"></a>')
+            parts.append(f'<div class="meta"><strong>Slot {p["slot"]}</strong> — {p["layers_count"]} layers<br>')
+            parts.append(f'<a href="{q(p["flattened_png"])}">Full-resolution PNG</a>')
+            if p.get("thumbnail_png"):
+                parts.append(f' | <a href="{q(p["thumbnail_png"])}">Thumbnail</a>')
+            parts.append("<br>Original layers (top to bottom): ")
+            parts.append(", ".join(f'<a href="{q(lp)}">L{i+1:03d}</a>' for i, lp in enumerate(p["original_layer_pngs_top_to_bottom"])))
+            parts.append("</div></div>")
+        parts.append("</div>")
 
-    parts.append("</div><h2>MasterBlocks (3D)</h2><div class=\"grid\">")
-    for m in rel_mb:
-        parts.append("<div class=\"card\">")
-        parts.append(f'<a href="{q(m["preview_png"])}"><img loading="lazy" src="{q(m["preview_png"])}" alt="{esc(m["name"])}"></a>')
-        parts.append(f'<div class="meta"><strong>{esc(m["name"])}</strong><br>')
-        parts.append(f'{m["block_count"]} blocks — <a href="{q(m["json_file"])}">Block data (.json)</a>')
-        parts.append(f' — <a href="{q(m["preview_png"])}">Preview PNG</a>')
-        if not m["in_game_save_list"]:
-            parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
-        parts.append("</div></div>")
-    parts.append("</div></body></html>\n")
+    if rel_mb:
+        parts.append("<h2>MasterBlocks (3D)</h2><div class=\"grid\">")
+        for m in rel_mb:
+            parts.append("<div class=\"card\">")
+            parts.append(f'<a href="{q(m["preview_png"])}"><img loading="lazy" src="{q(m["preview_png"])}" alt="{esc(m["name"])}"></a>')
+            parts.append(f'<div class="meta"><strong>{esc(m["name"])}</strong><br>')
+            parts.append(f'{m["block_count"]} blocks — <a href="{q(m["json_file"])}">Block data (.json)</a>')
+            parts.append(f' — <a href="{q(m["preview_png"])}">Preview PNG</a>')
+            if not m["in_game_save_list"]:
+                parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
+            parts.append("</div></div>")
+        parts.append("</div>")
+
+    if rel_tracks:
+        parts.append("<h2>Music Sequencer Tracks</h2>")
+        parts.append('<p class="sub">WAV files are simple synthesized previews (not AJ\'s exact instrument sounds). '
+                     'Use .mid in a DAW for clean instrument playback, .json for exact note data, or re-import the machine bundle in Play Wild.</p>')
+        parts.append('<div class="tgrid">')
+        for t in rel_tracks:
+            parts.append("<div class=\"card\">")
+            parts.append(f'<a href="{q(t["piano_roll_png"])}"><img loading="lazy" src="{q(t["piano_roll_png"])}" alt="{esc(t["name"])}"></a>')
+            parts.append(f'<div class="meta"><strong>{esc(t["name"])}</strong><br>')
+            parts.append(f'{t["bpm"]} BPM, {t["duration_seconds"]:.2f}s, {t["layer_count"]} layers, {t["total_notes"]} notes<br>')
+            parts.append(f'<a href="{q(t["json_file"])}">Notes (.json)</a> | <a href="{q(t["midi_file"])}">MIDI (.mid)</a>')
+            if t.get("wav_file"):
+                parts.append(f' | <a href="{q(t["wav_file"])}">Audio (.wav)</a>')
+                parts.append(f'<audio controls preload="none" src="{q(t["wav_file"])}"></audio>')
+            parts.append(f'Piano-roll: <a href="{q(t["piano_roll_png"])}">PNG</a>')
+            if t.get("layers"):
+                lay_desc = ", ".join(f'L{l["layer_index"]+1} (patch {esc(l["patch_def_id"])}, {l["note_count"]} notes)' for l in t["layers"])
+                parts.append(f'<br>Layers: {lay_desc}')
+            if not t["in_game_save_list"]:
+                parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
+            parts.append("</div></div>")
+        parts.append("</div>")
+    parts.append("</body></html>\n")
 
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
@@ -1081,6 +1679,7 @@ def write_human_export(out_dir, manifest, paintings, masterblocks):
         "out": out_dir,
         "paintings_png": len(rel_paintings),
         "masterblocks_json": len(rel_mb),
+        "tracks_exported": len(rel_tracks),
         "index_html": os.path.join(out_dir, "index.html"),
     }
 
@@ -1095,8 +1694,10 @@ def main():
     ep.add_argument("--plist", default=default_mac_plist(), help="macOS PlayerPrefs plist path (read-only)")
     ep.add_argument("--source-id", default=None)
     ep.add_argument("--all-drafts", action="store_true", default=True)
+    ep.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks from the bundle")
+    ep.add_argument("--tracks-only", action="store_true", help="export only Music Sequencer tracks (skip paintings and MasterBlocks)")
 
-    vp = sub.add_parser("verify", help="verify an export bundle's CRCs, MD5s, and JSON")
+    vp = sub.add_parser("verify", help="verify an export bundle's CRCs, MD5s, track payloads, and JSON")
     vp.add_argument("bundle")
 
     fp = sub.add_parser("flatten", help="render paintings to flattened PNG images outside the game")
@@ -1104,13 +1705,16 @@ def main():
     fp.add_argument("--out-dir", required=True)
 
     hp = sub.add_parser("human-export",
-                        help="export everything in open, human-friendly formats (.png, .json, index.html)")
+                        help="export everything in open, human-friendly formats (.png, .json, .mid, .wav, index.html)")
     hp.add_argument("--out", required=True, help="output directory")
     hp.add_argument("--bundle", default=None,
                     help="optional existing export bundle (.zip or folder) to convert instead of reading Mac saves")
     hp.add_argument("--data-dir", default=default_data_dir())
     hp.add_argument("--plist", default=default_mac_plist())
     hp.add_argument("--source-id", default=None)
+    hp.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks")
+    hp.add_argument("--tracks-only", action="store_true", help="export only Music Sequencer tracks")
+    hp.add_argument("--no-audio", action="store_true", help="skip synthesized .wav previews (still writes .mid, .json, .png)")
 
     ip = sub.add_parser("import", help="import an export bundle into Windows Play Wild")
     ip.add_argument("bundle")
@@ -1120,7 +1724,8 @@ def main():
                     help="use a JSON registry file instead of winreg (for testing/non-Windows use)")
     ip.add_argument("--on-collision", choices=["rename", "overwrite", "skip"], default="rename")
     ip.add_argument("--all-drafts", action="store_true",
-                    help="also import drafts not in the source MasterblockSaveList")
+                    help="also import drafts not in the source save lists (MasterBlocks and Music Sequencer)")
+    ip.add_argument("--no-tracks", action="store_true", help="do not import Music Sequencer tracks even if present in the bundle")
     ip.add_argument("--overwrite-paintings", action="store_true",
                     help="keep source slot indices and overwrite target paintings in those slots")
     ip.add_argument("--dry-run", action="store_true")
@@ -1133,21 +1738,32 @@ def main():
     if args.cmd == "export":
         src_strings = read_mac_plist_strings(args.plist)
         sid = args.source_id or detect_source_id(args.data_dir, src_strings)
-        manifest, paintings, masterblocks = collect_source_export(
+        manifest, paintings, masterblocks, tracks = collect_source_export(
             args.data_dir, src_strings, sid, all_drafts=args.all_drafts
         )
-        write_bundle(args.out, manifest, paintings, masterblocks)
+        if args.tracks_only:
+            paintings, masterblocks = [], []
+            manifest["paintings"] = []
+            manifest["masterblocks"] = []
+        if args.no_tracks:
+            tracks = []
+            manifest["tracks"] = []
+        write_bundle(args.out, manifest, paintings, masterblocks, tracks)
         n_p = len(manifest["paintings"])
         n_mb_listed = sum(1 for m in manifest["masterblocks"] if m["in_save_list"])
         n_mb_extra = len(manifest["masterblocks"]) - n_mb_listed
+        n_t_listed = sum(1 for t in manifest["tracks"] if t["in_save_list"])
+        n_t_extra = len(manifest["tracks"]) - n_t_listed
         print(json.dumps({
             "out": args.out, "source_id": sid, "paintings": n_p,
             "masterblocks_in_save_list": n_mb_listed,
             "masterblocks_unlisted_also_exported": n_mb_extra,
+            "tracks_in_save_list": n_t_listed,
+            "tracks_unlisted_also_exported": n_t_extra,
         }, indent=2))
 
     elif args.cmd == "verify":
-        manifest, paintings, masterblocks = read_bundle(args.bundle)
+        manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)
         for p in paintings:
             assert hashlib.md5(p["data"]).hexdigest() == p["md5"]
             with zipfile.ZipFile(io.BytesIO(p["data"])) as z:
@@ -1155,10 +1771,23 @@ def main():
         for mb in masterblocks:
             obj = json.loads(mb["json_bytes"].decode("utf-8"))
             assert isinstance(obj, dict)
+        for t in tracks:
+            obj = t["json_obj"]
+            assert int(obj["bpm"]) > 0
+            assert len(obj["layers"]) == int(obj["num_tracks"])
+            for layer in obj["layers"]:
+                for n in layer["notes"]:
+                    assert len(n) == 4 and 0 <= int(n[0]) <= 127
+            csv_text = serialize_track_csv(obj)
+            reloaded = parse_track_csv(csv_text)
+            assert serialize_track_csv(reloaded) == csv_text
+            payload = encode_track_payload(csv_text)
+            assert decode_track_payload(payload) == csv_text
         print(json.dumps({
             "ok": True,
             "paintings": len(paintings),
             "masterblocks": len(masterblocks),
+            "tracks": len(tracks),
             "source_id": manifest["source_id"],
         }))
 
@@ -1168,18 +1797,23 @@ def main():
 
     elif args.cmd == "human-export":
         if args.bundle:
-            manifest, paintings, masterblocks = read_bundle(args.bundle)
+            manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)
         else:
             src_strings = read_mac_plist_strings(args.plist)
             sid = args.source_id or detect_source_id(args.data_dir, src_strings)
-            manifest, paintings, masterblocks = collect_source_export(
+            manifest, paintings, masterblocks, tracks = collect_source_export(
                 args.data_dir, src_strings, sid
             )
-        summary = write_human_export(args.out, manifest, paintings, masterblocks)
+        if args.tracks_only:
+            paintings, masterblocks = [], []
+        if args.no_tracks:
+            tracks = []
+        summary = write_human_export(args.out, manifest, paintings, masterblocks, tracks,
+                                     include_audio=not args.no_audio)
         print(json.dumps(summary, indent=2))
 
     elif args.cmd == "import":
-        manifest, paintings, masterblocks = read_bundle(args.bundle)
+        manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)
         if args.registry_json:
             prefs = JsonPrefs(args.registry_json)
         elif sys.platform == "win32":
@@ -1193,6 +1827,7 @@ def main():
                 all_drafts=args.all_drafts, overwrite_paintings=args.overwrite_paintings,
                 dry_run=args.dry_run, create_crypto_key=args.create_crypto_key,
                 backup_dir=args.backup_dir, crypto_key=args.crypto_key,
+                tracks=tracks, include_tracks=not args.no_tracks,
             )
             print(json.dumps(summary, indent=2, default=str))
         finally:
