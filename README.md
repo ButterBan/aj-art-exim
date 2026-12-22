@@ -45,6 +45,30 @@ if Animal Jam disappears.
   `export`, `verify`, `flatten`, `human-export`, `import`.
 - `windows-import.ps1` — self-contained PowerShell 5.1+ importer with inline C#
   crypto for Windows machines that **do not have Python installed**.
+- `tools/chart_cache_reader.py` — stdlib-only **read-only** decoder for AJ's cached
+  `ChartCache/*.db` SQLite chart databases (`BundleIDChart`, `LocalizationChart`,
+  `PotionChart`, `ListChart`, etc.). Opens databases with `mode=ro&immutable=1` and
+  handles encrypted and unencrypted cells. Useful for looking up instruments,
+  unlocks, or strings beyond the built-in catalog.
+
+## Deep research notes (reversing map & open leads)
+
+For contributors extending this project (synth patches, percussion mapping, new
+builds, cloud/shared compositions, or the built-in "export as Den Music" path), see
+[`RESEARCH-NOTES.md`](RESEARCH-NOTES.md). It records exact IL2CPP v31 metadata/table
+offsets, `methodPointers` indexing rules, `Il2CppType`/`fieldOffsets` lookup tricks,
+string-literal token encoding, verified class/method VAs for build
+`osx_128.1.11_2590`, generic-method resolution dead ends, CDN URL patterns we tried
+that returned 404, and concrete next leads — written so others don't repeat them.
+
+`tools/chart_cache_reader.py` quick start:
+
+```sh
+python3 tools/chart_cache_reader.py --list-tables
+python3 tools/chart_cache_reader.py --table BundleIDChart --filter MusicSequencer
+python3 tools/chart_cache_reader.py --table LocalizationChart --filter PatchNames
+```
+
 
 ## Quick start: Mac to Windows
 
@@ -419,6 +443,8 @@ drafts are unaffected by `build/` being replaced, but keep independent backups a
 ---
 
 ## Technical research notes
+
+(Companion deep-dive with exact IL2CPP offsets, VAs, and open leads: [`RESEARCH-NOTES.md`](RESEARCH-NOTES.md).)
 
 Investigated read-only on an Intel Mac (Darwin 24, x86_64) and from WildWorks'
 public desktop build packages (Mac `osx_128.1.11_2590`, Windows `win64_128.1.11_2590`).

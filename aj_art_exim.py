@@ -140,6 +140,9 @@ def midi_note_name(midi):
     return f"{_NOTE_NAMES[m % 12]}{m // 12 - 1}"
 
 
+# Verified instrument catalog (track patch_def_id = BundleIDChart DefID). Sources: local ChartCache
+# (decrypted via tools/chart_cache_reader.py), UnityFS prefab bundles, and IL2CPP disassembly.
+# Full provenance, ID-namespace explanation, and open leads are in RESEARCH-NOTES.md.
 INSTRUMENT_CATALOG = {'70391': {'name': 'Simple Piano',
            'localization_def_id': '70592',
            'bundle_id_def_name': 'MiniGames/MusicSequencer/Piano',
