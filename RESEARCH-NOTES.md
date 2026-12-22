@@ -1096,3 +1096,89 @@ for obj in env.objects:
 *Last updated with findings verified on macOS client build `osx_128.1.11_2590` and
 local caches through August 2026. If a newer client changes formats, please add
 build version and exact offsets/VAs when documenting changes.*
+
+
+---
+
+## 16. MasterBlocks 3D geometry & interchange formats (verified + format gotchas)
+
+Verified from all 26 real MasterBlocks JSON drafts (`positions`, `colors`,
+`rotation`, `flags`, `name` — no other keys in any draft):
+
+- `positions` are **integer** `{x, y, z}` grid cells; `y` starts at `0` (floor).
+  Observed ranges: `x` in `-16..15`, `y` in `0..31`, `z` in `-11..8`. No duplicate
+  positions within any draft; `len(colors) == len(positions)` for all 26.
+- `colors` entries are `{r, g, b, a}` ints; `a` was `255` on all **6,343** blocks.
+  `rotation` was `{"x": 0, "y": 0}` on all 26; `flags` was `0` on all 26. Their exact
+  runtime semantics when non-zero were not observed on real data (likely placement
+  rotation / flags metadata — preserved verbatim in JSON and web JSON, not applied
+  to vertex positions when zero; if a nonzero `rotation` ever appears, inspect AJ's
+  loader before rotating exported meshes).
+- Block counts are small (141–929 per draft; ~6–12 unique colors per draft), so
+  simple quad-mesh conversion is tiny and fast. Each block `(x, y, z)` is treated as
+  occupying `[x, x+1] × [y, y+1] × [z, z+1]` — matching the pre-existing isometric
+  preview (`render_masterblocks_preview`).
+
+Conversion details worth knowing:
+
+- **Handedness:** Unity is left-handed Y-up; glTF, USD, and standard OBJ math are
+  right-handed. Mapping `(x, y, z) → (x, y, -z)` converts LH to RH while keeping
+  Y up, then center X/Z around 0 (`ox, oz`) and set floor on `Y = 0` (`oy`).
+  After conversion, **auto-orient every face's 4 corners** by computing the
+  right-handed cross product `(p1-p0)×(p2-p0)` and comparing `dot` with outward
+  normal `(nx, ny, -nz)`; reverse quad order if `dot < 0`. Then quad triangulation
+  `(0,1,2), (0,2,3)` is guaranteed CCW outward. This avoids manual winding tables
+  (easy to get mirrored when flipping Z).
+- **Colors in glTF / USD / MTL are linear-light:** glTF 2.0 `COLOR_0` float factors
+  multiply in linear space; Blender's glTF importer and USD `displayColor` likewise
+  expect linear values. Convert sRGB `c = byte/255` via
+  `c/12.92` if `c <= 0.04045` else `((c+0.055)/1.055)^2.4`, otherwise models look
+  washed out. In `.obj` `.mtl`, `Kd` was also written in linear RGB (Blender treats
+  MTL `Kd` as linear). 3MF `displaycolor` and CSV hex use original sRGB hex.
+- **USDZ 64-byte alignment gotcha (verified with real `usdchecker`):** Apple requires
+  each USDZ entry's uncompressed data start at a **multiple of 64 bytes** from the
+  start of the ZIP file. A plain `zipfile.ZipFile` entry with filename `model.usda`
+  starts its data at byte offset `30 + len("model.usda") = 40`, failing
+  `usdchecker` with `File 'model.usda' in package ... has an invalid offset 40.
+  (fails 'ByteAlignmentChecker')`.
+  Fix with stdlib `zipfile` and a local-header extra field (stored uncompressed,
+  first entry):
+  - Local header size is 30 bytes; compute `need = (64 - ((30 + len(name)) % 64)) % 64`.
+  - If `0 < need < 4`, add 64 (extra field header itself takes 4 bytes:
+    `<HH` = header_id `0x0000`, data_size `need - 4`).
+  - Set `zi = zipfile.ZipInfo("model.usda"); zi.compress_type = zipfile.ZIP_STORED;
+    zi.extra = struct.pack("<HH", 0, need - 4) + b"\x00" * (need - 4)` and write with
+    `z.writestr(zi, usda_bytes)`. Verify `(30 + fnlen + exlen) % 64 == 0` from bytes
+    26–30 of the local header.
+- **Verification tools available on macOS without installing anything:**
+  - `usdchecker -t --arkit file.usdz` — Apple's strict compliance + RealityKit
+    checker (`-t` fails even on warnings). All 26 exported `.usdz` pass.
+  - `qlmanage -t -s 512 -o DIR file.usdz` — headless Quick Look thumbnail command
+    **hung (>3 minutes)** on this Intel Mac in headless CLI context; avoid blocking
+    on it in CI/automation. For visual verification of geometry we parsed exported
+    `.glb` back into Python and rendered triangles with a small z-buffer rasterizer,
+    comparing against AJ's isometric previews via image inspection.
+- **WebGL viewer engineering notes:**
+  - Pure WebGL1 (no extensions needed) with a single interleaved vertex buffer
+    (`stride = 11` floats = 44 bytes: `pos3` @0, `norm3` @12, `color3` @24, `uv2` @36 —
+    all byte offsets multiples of 4). An earlier prototype mixed 10 and 11 floats per
+    vertex — unit test in Node (`buildDraftMesh` face counts vs Python `face_count*6`
+    and normal lengths) caught it immediately before browser testing.
+  - WebGL1 UV border darkening (`min(min(uv.x, 1-uv.x), min(uv.y, 1-uv.y)) < 0.035`)
+    gives crisp block outlines without needing `OES_standard_derivatives` (`fwidth`).
+  - `preserveDrawingBuffer: true` lets the "Save screenshot PNG" button read the
+    canvas with `canvas.toDataURL()` reliably.
+  - Pure math/mesh functions are wrapped between `// __PURE_JS_START__` and
+    `// __PURE_JS_END__` markers and init is guarded by
+    `if (typeof document === 'undefined') return;` — this lets tests run the script
+    directly in Node without a DOM.
+  - Headless Chrome on macOS renders WebGL fine via
+    `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --enable-unsafe-swiftshader --virtual-time-budget=4000 --window-size=1400,900 --screenshot=out.png "file:///path/masterblocks/viewer.html?d=13"`.
+    Confirmed clean rendering, working deep links, and zero console/shader errors.
+- **glTF mesh convention used:** single mesh, single primitive with `POSITION`
+  (`5126` float VEC3 with exact `min`/`max`), `NORMAL` (float VEC3), `COLOR_0`
+  (float VEC4 linear RGBA), `indices` (`5125` uint32 SCALAR, mode `4` TRIANGLES),
+  material `metallicFactor=0`, `roughnessFactor=0.9` (non-metallic matte blocks),
+  `alphaMode: "BLEND"` added automatically only if any block alpha `< 255` (and face
+  culling skips faces adjacent to transparent blocks only when both are opaque).
+

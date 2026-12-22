@@ -2048,12 +2048,978 @@ def render_masterblocks_preview(obj, width=960, height=760):
     return write_png_rgba(width, height, canvas)
 
 
+
+
+from xml.sax.saxutils import escape as xml_escape
+
+
+DEFAULT_MB_FORMAT_CHOICES = ("html", "glb", "obj", "stl", "3mf", "usdz", "d3", "svg")
+
+
+_MB_FACES = (
+    ((1, 0, 0), (1, 0, 0), ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))),
+    ((-1, 0, 0), (-1, 0, 0), ((0, 0, 1), (0, 1, 1), (0, 1, 0), (0, 0, 0))),
+    ((0, 1, 0), (0, 1, 0), ((0, 1, 0), (1, 1, 0), (1, 1, 1), (0, 1, 1))),
+    ((0, -1, 0), (0, -1, 0), ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1))),
+    ((0, 0, 1), (0, 0, 1), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1))),
+    ((0, 0, -1), (0, 0, -1), ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))),
+)
+
+
+def _sub3(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _cross3(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _dot3(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _norm3(v):
+    ln = math.sqrt(_dot3(v, v)) or 1.0
+    return (v[0] / ln, v[1] / ln, v[2] / ln)
+
+
+def srgb8_to_linear(c):
+    c = max(0.0, min(1.0, float(c)))
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def rgba_hex(rgba, with_alpha=False):
+    vals = tuple(int(v) & 0xFF for v in rgba)
+    if with_alpha:
+        return "#%02x%02x%02x%02x" % vals[:4]
+    return "#%02x%02x%02x" % vals[:3]
+
+
+def _fnum(v):
+    # Compact exact decimal formatting for text formats (up to 6 decimals)
+    s = f"{float(v):.6f}".rstrip("0").rstrip(".")
+    return s if s and s != "-0" else "0"
+
+
+def masterblocks_mesh(obj):
+    """Exposed cube quads in centered, grounded right-handed Y-up coordinates.
+
+    AJ (Unity left-handed Y-up) cube (x, y, z) spans [x,x+1]x[y,y+1]x[z,z+1].
+    Mapping: X = x + ox, Y = y + oy, Z = -z + oz, with ox/oz centering X/Z and oy
+    placing min Y on 0. Faces shared by two opaque blocks are culled.
+    """
+    positions = obj.get("positions") or []
+    colors = obj.get("colors") or []
+    cells = {}
+    for i, p in enumerate(positions):
+        x, y, z = int(p["x"]), int(p["y"]), int(p["z"])
+        if i < len(colors) and isinstance(colors[i], dict):
+            c = colors[i]
+            rgba = (
+                int(c.get("r", 200)), int(c.get("g", 200)),
+                int(c.get("b", 200)), int(c.get("a", 255)),
+            )
+        else:
+            rgba = (200, 200, 200, 255)
+        cells[(x, y, z)] = rgba
+
+    ox = oy = oz = 0.0
+    if cells:
+        xs = [x for (x, _, _) in cells] + [x + 1 for (x, _, _) in cells]
+        ys = [y for (_, y, _) in cells] + [y + 1 for (_, y, _) in cells]
+        zs = [-z for (_, _, z) in cells] + [-z - 1 for (_, _, z) in cells]
+        ox = -(min(xs) + max(xs)) / 2.0
+        oy = -float(min(ys))
+        oz = -(min(zs) + max(zs)) / 2.0
+
+    quads = []
+    by_color = {}
+    for (x, y, z), rgba in cells.items():
+        for n_aj, (dx, dy, dz), corners in _MB_FACES:
+            nb = (x + dx, y + dy, z + dz)
+            if nb in cells and rgba[3] >= 255 and cells[nb][3] >= 255:
+                continue
+            pts = [
+                (
+                    round(x + cx + ox, 6),
+                    round(y + cy + oy, 6),
+                    round(-(z + cz) + oz, 6),
+                )
+                for cx, cy, cz in corners
+            ]
+            nw = (float(n_aj[0]), float(n_aj[1]), -float(n_aj[2]))
+            gn = _cross3(_sub3(pts[1], pts[0]), _sub3(pts[2], pts[0]))
+            if _dot3(gn, nw) < 0:
+                pts = list(reversed(pts))
+            quads.append((pts, nw, rgba))
+            by_color.setdefault(rgba, []).append((pts, nw, rgba))
+
+    all_pts = [pt for pts, _, _ in quads for pt in pts]
+    bmin = [min(p[i] for p in all_pts) for i in range(3)] if all_pts else [0.0, 0.0, 0.0]
+    bmax = [max(p[i] for p in all_pts) for i in range(3)] if all_pts else [0.0, 0.0, 0.0]
+    return {
+        "cells": cells,
+        "quads": quads,
+        "by_color": by_color,
+        "offset": (ox, oy, oz),
+        "bounds_min": bmin,
+        "bounds_max": bmax,
+        "block_count": len(cells),
+        "face_count": len(quads),
+        "color_count": len(by_color),
+        "rotation": obj.get("rotation") or {"x": 0, "y": 0},
+        "flags": obj.get("flags", 0),
+    }
+
+
+def render_mb_glb(obj, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    pos_f, norm_f, col_f, idx_u = [], [], [], []
+    vcount = 0
+    for pts, nw, rgba in mesh["quads"]:
+        r_l = srgb8_to_linear(rgba[0] / 255.0)
+        g_l = srgb8_to_linear(rgba[1] / 255.0)
+        b_l = srgb8_to_linear(rgba[2] / 255.0)
+        a_f = rgba[3] / 255.0
+        base = vcount
+        for p in pts:
+            pos_f.extend(p)
+            norm_f.extend(nw)
+            col_f.extend((r_l, g_l, b_l, a_f))
+        idx_u.extend((base, base + 1, base + 2, base, base + 2, base + 3))
+        vcount += 4
+
+    def pad4(b, fill=b"\x00"):
+        rem = len(b) % 4
+        return b + (fill * (4 - rem) if rem else b"")
+
+    raw_parts = [
+        struct.pack(f"<{len(pos_f)}f", *pos_f) if pos_f else b"",
+        struct.pack(f"<{len(norm_f)}f", *norm_f) if norm_f else b"",
+        struct.pack(f"<{len(col_f)}f", *col_f) if col_f else b"",
+        struct.pack(f"<{len(idx_u)}I", *idx_u) if idx_u else b"",
+    ]
+    bin_bytes = bytearray()
+    views = []
+    for i, part in enumerate(raw_parts):
+        padded = pad4(part)
+        offset = len(bin_bytes)
+        bin_bytes.extend(padded)
+        target = 34963 if i == 3 else 34962
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(part), "target": target})
+    bin_bytes = pad4(bytes(bin_bytes))
+
+    has_alpha = any(rgba[3] < 255 for rgba in mesh["by_color"])
+    mat = {
+        "name": "MasterBlocksVertexColors",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.9,
+        },
+        "doubleSided": False,
+    }
+    if has_alpha:
+        mat["alphaMode"] = "BLEND"
+
+    accessors = [
+        {"bufferView": 0, "componentType": 5126, "count": vcount, "type": "VEC3",
+         "min": [round(v, 6) for v in mesh["bounds_min"]], "max": [round(v, 6) for v in mesh["bounds_max"]]},
+        {"bufferView": 1, "componentType": 5126, "count": vcount, "type": "VEC3"},
+        {"bufferView": 2, "componentType": 5126, "count": vcount, "type": "VEC4"},
+    ]
+    prim = {"attributes": {"POSITION": 0, "NORMAL": 1, "COLOR_0": 2}, "material": 0, "mode": 4}
+    if idx_u:
+        accessors.append({"bufferView": 3, "componentType": 5125, "count": len(idx_u), "type": "SCALAR",
+                          "min": [min(idx_u)], "max": [max(idx_u)]})
+        prim["indices"] = 3
+
+    gltf = {
+        "asset": {"version": "2.0", "generator": "aj-art-exim"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": str(obj.get("name") or "MasterBlocks")[:120]}],
+        "materials": [mat],
+        "meshes": [{"name": "MasterBlocks", "primitives": [prim]}],
+        "buffers": [{"byteLength": len(bin_bytes)}],
+        "bufferViews": views,
+        "accessors": accessors,
+    }
+    json_bytes = pad4(json.dumps(gltf, separators=(",", ":")).encode("utf-8"), b" ")
+    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+    return (b"glTF" + struct.pack("<II", 2, total_len)
+            + struct.pack("<I", len(json_bytes)) + b"JSON" + json_bytes
+            + struct.pack("<I", len(bin_bytes)) + b"BIN\x00" + bin_bytes)
+
+
+def render_mb_obj(obj, base_name, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    mtl_filename = base_name + ".mtl"
+    ordered_colors = sorted(mesh["by_color"].keys())
+    mtl_lines = ["# MasterBlocks materials (Kd in linear RGB)", ""]
+    mat_names = {}
+    for rgba in ordered_colors:
+        mname = "mb_%02x%02x%02x" % rgba[:3]
+        if rgba[3] < 255:
+            mname += "_a%02x" % rgba[3]
+        mat_names[rgba] = mname
+        r, g, b = (srgb8_to_linear(v / 255.0) for v in rgba[:3])
+        mtl_lines += [
+            f"newmtl {mname}",
+            "Ka 0.05 0.05 0.05",
+            f"Kd {_fnum(r)} {_fnum(g)} {_fnum(b)}",
+            "Ks 0.02 0.02 0.02",
+            "Ns 10",
+            f"d {_fnum(rgba[3] / 255.0)}",
+            "illum 2",
+            "",
+        ]
+
+    obj_lines = [
+        "# MasterBlocks 3D export from aj-art-exim",
+        f"# Right-handed Y-up; X=x+ox, Y=y+oy, Z=-z+oz with offset {mesh['offset']} (1 unit = 1 AJ block)",
+        f"mtllib {mtl_filename}",
+        "o MasterBlocks",
+    ]
+    vert_base = 1
+    for rgba in ordered_colors:
+        qlist = mesh["by_color"][rgba]
+        for pts, _, _ in qlist:
+            for p in pts:
+                obj_lines.append(f"v {_fnum(p[0])} {_fnum(p[1])} {_fnum(p[2])}")
+        obj_lines.append(f"g {mat_names[rgba]}")
+        obj_lines.append(f"usemtl {mat_names[rgba]}")
+        for qi in range(len(qlist)):
+            a = vert_base + qi * 4
+            obj_lines.append(f"f {a} {a+1} {a+2} {a+3}")
+        vert_base += 4 * len(qlist)
+    obj_lines.append("")
+    return "\n".join(obj_lines), "\n".join(mtl_lines)
+
+
+def render_mb_stl(obj, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    tris = []
+    for pts, _, _ in mesh["quads"]:
+        for a, b, c in ((pts[0], pts[1], pts[2]), (pts[0], pts[2], pts[3])):
+            n = _norm3(_cross3(_sub3(b, a), _sub3(c, a)))
+            tris.append((n, a, b, c))
+    header = b"MasterBlocks STL from aj-art-exim (1 unit = 1 AJ block)".ljust(80, b" ")
+    out = bytearray(header + struct.pack("<I", len(tris)))
+    for n, a, b, c in tris:
+        out.extend(struct.pack("<12fH", n[0], n[1], n[2], a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], 0))
+    return bytes(out)
+
+
+def render_mb_3mf(obj, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    ordered_colors = sorted(mesh["by_color"].keys())
+    color_idx = {rgba: i for i, rgba in enumerate(ordered_colors)}
+
+    vmap = {}
+    verts = []
+    tri_rows = []
+    for rgba in ordered_colors:
+        cidx = color_idx[rgba]
+        for pts, _, _ in mesh["by_color"][rgba]:
+            ids = []
+            for p in pts:
+                key = (round(p[0], 6), round(p[1], 6), round(p[2], 6))
+                if key not in vmap:
+                    vmap[key] = len(verts)
+                    verts.append(key)
+                ids.append(vmap[key])
+            for a, b, c in ((ids[0], ids[1], ids[2]), (ids[0], ids[2], ids[3])):
+                tri_rows.append(f'<triangle v1="{a}" v2="{b}" v3="{c}" pid="1" p1="{cidx}"/>')
+
+    bases = []
+    for rgba in ordered_colors:
+        hexcol = "#%02X%02X%02X%02X" % rgba[:4]
+        bases.append(f'<base name="c_{rgba[0]:02x}{rgba[1]:02x}{rgba[2]:02x}" displaycolor="{hexcol}"/>')
+    title = xml_escape(str(obj.get("name") or "MasterBlocks"))
+    model_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+        f'<metadata name="Title">{title}</metadata>'
+        '<metadata name="Application">aj-art-exim</metadata>'
+        '<resources><basematerials id="1">' + "".join(bases) + '</basematerials>'
+        '<object id="2" type="model" pid="1">'
+        '<mesh><vertices>'
+        + "".join(f'<vertex x="{_fnum(x)}" y="{_fnum(y)}" z="{_fnum(z)}"/>' for x, y, z in verts)
+        + '</vertices><triangles>' + "".join(tri_rows) + '</triangles></mesh></object></resources>'
+        '<build><item objectid="2"/></build></model>'
+    )
+    ct_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+        '</Types>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
+        '</Relationships>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ct_xml)
+        z.writestr("_rels/.rels", rels_xml)
+        z.writestr("3D/3dmodel.model", model_xml)
+    return buf.getvalue()
+
+
+def render_mb_usda(obj, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    lines = [
+        "#usda 1.0",
+        "(",
+        '    defaultPrim = "MasterBlocks"',
+        '    metersPerUnit = 1',
+        '    upAxis = "Y"',
+        ")",
+        "",
+        'def Xform "MasterBlocks"',
+        "{",
+    ]
+    for i, rgba in enumerate(sorted(mesh["by_color"].keys())):
+        qlist = mesh["by_color"][rgba]
+        pts_local = []
+        idx_local = []
+        counts_local = []
+        for pts, _, _ in qlist:
+            b = len(pts_local)
+            pts_local.extend(pts)
+            idx_local.extend((b, b + 1, b + 2, b + 3))
+            counts_local.append(4)
+        r_l, g_l, b_l = (srgb8_to_linear(v / 255.0) for v in rgba[:3])
+        op = rgba[3] / 255.0
+        mname = f"c_{i:03d}"
+        lines += [
+            f'    def Mesh "{mname}"',
+            "    {",
+            '        uniform token subdivisionScheme = "none"',
+            f"        int[] faceVertexCounts = [{', '.join(str(c) for c in counts_local)}]",
+            f"        int[] faceVertexIndices = [{', '.join(str(j) for j in idx_local)}]",
+            "        point3f[] points = [" + ", ".join(f"({_fnum(x)}, {_fnum(y)}, {_fnum(z)})" for x, y, z in pts_local) + "]",
+            f"        color3f[] primvars:displayColor = [({r_l:.6f}, {g_l:.6f}, {b_l:.6f})] (",
+            '            interpolation = "uniform"',
+            "        )",
+            f"        float[] primvars:displayOpacity = [{op:.6f}] (",
+            '            interpolation = "uniform"',
+            "        )",
+            f"        float3[] normals = [{', '.join('(%g, %g, %g)' % (nw[0], nw[1], nw[2]) for _, nw, _ in qlist)}] (",
+            '            interpolation = "uniform"',
+            "        )",
+            "    }",
+        ]
+    lines += ["}", ""]
+    return "\n".join(lines)
+
+
+def _zip64_aligned_extra(filename_bytes, extra_len_total=0):
+    # Local file header fixed size is 30 bytes; data must start on a 64-byte boundary.
+    base = 30 + len(filename_bytes)
+    need = (64 - (base % 64)) % 64
+    if need == 0:
+        return b""
+    if need < 4:
+        need += 64
+    return struct.pack("<HH", 0x0000, need - 4) + b"\x00" * (need - 4)
+
+
+def render_mb_usdz(obj, mesh=None):
+    usda_bytes = render_mb_usda(obj, mesh).encode("utf-8")
+    name = b"model.usda"
+    extra = _zip64_aligned_extra(name)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as z:
+        zi = zipfile.ZipInfo("model.usda")
+        zi.compress_type = zipfile.ZIP_STORED
+        zi.extra = extra
+        z.writestr(zi, usda_bytes)
+    return buf.getvalue()
+
+
+def render_mb_csv(obj):
+    pos = obj.get("positions") or []
+    cols = obj.get("colors") or []
+    out = io.StringIO()
+    out.write("index,x,y,z,r,g,b,a,color_hex\n")
+    for i, p in enumerate(pos):
+        c = cols[i] if i < len(cols) else {"r": 200, "g": 200, "b": 200, "a": 255}
+        hx = "#%02x%02x%02x" % (int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)))
+        out.write(f"{i},{int(p['x'])},{int(p['y'])},{int(p['z'])},{int(c.get('r',200))},{int(c.get('g',200))},{int(c.get('b',200))},{int(c.get('a',255))},{hx}\n")
+    return out.getvalue()
+
+
+def render_mb_web_json(obj, mesh=None):
+    mesh = mesh or masterblocks_mesh(obj)
+    cols = obj.get("colors") or []
+    pos = obj.get("positions") or []
+    blocks = []
+    for i, p in enumerate(pos):
+        c = cols[i] if i < len(cols) else {"r": 200, "g": 200, "b": 200, "a": 255}
+        hx = "#%02x%02x%02x" % (int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)))
+        blocks.append({
+            "x": int(p["x"]), "y": int(p["y"]), "z": int(p["z"]),
+            "color": hx, "rgba": [int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)), int(c.get("a", 255))],
+        })
+    return {
+        "format": "aj-masterblocks-3d/1",
+        "name": obj.get("name"),
+        "grid_note": "Integer AJ grid cells; block (x,y,z) occupies [x,x+1]x[y,y+1]x[z,z+1] in Unity left-handed Y-up space. color is sRGB hex.",
+        "axis_note": "For right-handed Y-up 3D tools, use X = x + ox, Y = y + oy, Z = -z + oz with offset below (centers X/Z, puts base at Y=0).",
+        "origin_offset": list(mesh["offset"]),
+        "bounds_aj": {"min": [int(min(p['x'] for p in pos)), int(min(p['y'] for p in pos)), int(min(p['z'] for p in pos))], "max": [int(max(p['x'] for p in pos))+1, int(max(p['y'] for p in pos))+1, int(max(p['z'] for p in pos))+1]} if pos else {"min": [0, 0, 0], "max": [1, 1, 1]},
+        "rotation": mesh["rotation"],
+        "flags": mesh["flags"],
+        "block_count": mesh["block_count"],
+        "exposed_face_count": mesh["face_count"],
+        "blocks": blocks,
+    }
+
+
+def render_mb_three_view_svg(obj):
+    pos = obj.get("positions") or []
+    cols = obj.get("colors") or []
+    cells = {}
+    for i, p in enumerate(pos):
+        c = cols[i] if i < len(cols) else {"r": 200, "g": 200, "b": 200, "a": 255}
+        cells[(int(p["x"]), int(p["y"]), int(p["z"]))] = (
+            int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)), int(c.get("a", 255))
+        )
+    if not cells:
+        return '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"></svg>\n'
+
+    xs = [k[0] for k in cells]; ys = [k[1] for k in cells]; zs = [k[2] for k in cells]
+    x0, x1 = min(xs), max(xs); y0, y1 = min(ys), max(ys); z0, z1 = min(zs), max(zs)
+    w = x1 - x0 + 1; h = y1 - y0 + 1; d = z1 - z0 + 1
+    cell_px = 10
+    gap = 30
+
+    # Orthographic 2D projection: for each (u, v) grid pixel on view plane, pick frontmost occupied cell.
+    views = []
+    # Top view: u = x, screen row = z (top of panel = min z); frontmost = max y (looking down -Y)
+    top = {}
+    for (x, y, z), col in cells.items():
+        u, v = x, z
+        if (u, v) not in top or y > top[(u, v)][0]:
+            top[(u, v)] = (y, col, (x, y, z))
+    # Front view: looking along +Z (from -Z side, i.e. viewer at negative z looking toward positive z):
+    # frontmost = min z. u = x, v = -y (row 0 at top = max y)
+    front = {}
+    for (x, y, z), col in cells.items():
+        u, v = x, -y
+        if (u, v) not in front or z < front[(u, v)][0]:
+            front[(u, v)] = (z, col, (x, y, z))
+    # Side view: looking along -X (viewer at +X side looking toward -X): frontmost = max x. u = z, v = -y
+    side = {}
+    for (x, y, z), col in cells.items():
+        u, v = z, -y
+        if (u, v) not in side or x > side[(u, v)][0]:
+            side[(u, v)] = (x, col, (x, y, z))
+
+    panel_specs = [
+        ("Top (looking down -Y, frontmost max Y)", top, x0, z0, w, d, 20),
+        ("Front (looking toward +Z from -Z, frontmost min Z)", front, x0, -y1, w, h, 20),
+        ("Right side (from +X looking -X, frontmost max X)", side, z0, -y1, d, h, panel_w + gap + 20 if False else (w + 3) * cell_px + 20),
+    ]
+    # Use clean explicit panel origins
+    p1x = 20
+    p2x = p1x + w * cell_px + gap
+    p3x = p2x + w * cell_px + gap
+    total_w = p3x + d * cell_px + 20
+    max_rows = max(h, d)
+    total_h = max_rows * cell_px + 70
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" viewBox="0 0 {total_w} {total_h}">',
+        '<rect width="100%" height="100%" fill="#f7f8fb"/>',
+        f'<metadata>Three orthographic projections of AJ MasterBlocks draft {xml_escape(str(obj.get("name")))}. Each rect has data-x, data-y, data-z attributes in original AJ grid coordinates (usable with D3 d3.select).</metadata>',
+    ]
+    specs = [
+        (f"Top view (max Y wins)", top, x0, z0, p1x, 44),
+        (f"Front view (min Z wins)", front, x0, -y1, p2x, 44),
+        (f"Side view (max X wins)", side, z0, -y1, p3x, 44),
+    ]
+    for title, grid, u0, v0, ox_px, oy_px in specs:
+        parts.append(f'<text x="{ox_px}" y="{oy_px - 12}" font-family="sans-serif" font-size="13" fill="#222">{xml_escape(title)}</text>')
+        # draw order back-to-front not needed since one rect per (u,v) pixel — non-overlapping!
+        for (u, v) in sorted(grid.keys()):
+            depth, col, (cx, cy, cz) = grid[(u, v)]
+            hexcol = "#%02x%02x%02x" % col[:3]
+            px = ox_px + (u - u0) * cell_px
+            py = oy_px + (v - v0) * cell_px
+            parts.append(
+                f'<rect x="{px}" y="{py}" width="{cell_px}" height="{cell_px}" fill="{hexcol}" stroke="#33333322" stroke-width="0.5" '
+                f'data-x="{cx}" data-y="{cy}" data-z="{cz}" data-rgb="{hexcol}"/>'
+            )
+    parts.append('</svg>\n')
+    return "\n".join(parts)
+
+
+def render_mb_viewer_html(items, back_link="../index.html"):
+    """Self-contained offline WebGL 3D viewer for all MasterBlocks drafts.
+
+    items: list of {name, in_save_list, p (flat [x,y,z,...]), c (flat [r,g,b,...]),
+                    links: {label: relative_href}}.
+    """
+    data_json = json.dumps(items, separators=(",", ":"))
+    back_href = html.escape(back_link, quote=True)
+    # Pure JS functions delimited for Node unit tests; guarded init so Node can load script.
+    js = r'''
+const MB_DATA = __MB_DATA__;
+
+// __PURE_JS_START__
+const MB_FACES = [
+  {n:[1,0,0], d:[1,0,0], c:[[1,0,0],[1,1,0],[1,1,1],[1,0,1]]},
+  {n:[-1,0,0], d:[-1,0,0], c:[[0,0,1],[0,1,1],[0,1,0],[0,0,0]]},
+  {n:[0,1,0], d:[0,1,0], c:[[0,1,0],[1,1,0],[1,1,1],[0,1,1]]},
+  {n:[0,-1,0], d:[0,-1,0], c:[[0,0,0],[1,0,0],[1,0,1],[0,0,1]]},
+  {n:[0,0,1], d:[0,0,1], c:[[0,0,1],[1,0,1],[1,1,1],[0,1,1]]},
+  {n:[0,0,-1], d:[0,0,-1], c:[[0,0,0],[1,0,0],[1,1,0],[0,1,0]]}
+];
+
+function mbDraftOffset(draft) {
+  const p = draft.p;
+  if (!p || !p.length) return [0, 0, 0];
+  let mnx=1e9, mxx=-1e9, mny=1e9, mxy=-1e9, mnz=1e9, mxz=-1e9;
+  for (let i=0; i<p.length; i+=3) {
+    const x=p[i], y=p[i+1], z=p[i+2];
+    mnx=Math.min(mnx, x); mxx=Math.max(mxx, x+1);
+    mny=Math.min(mny, y); mxy=Math.max(mxy, y+1);
+    // RH uncentered Z = -z, cube spans [-z-1, -z]
+    mnz=Math.min(mnz, -z-1); mxz=Math.max(mxz, -z);
+  }
+  return [-(mnx+mxx)/2, -mny, -(mnz+mxz)/2];
+}
+
+function buildDraftMesh(draft) {
+  const p = draft.p, c = draft.c;
+  const off = mbDraftOffset(draft);
+  const ox=off[0], oy=off[1], oz=off[2];
+  const map = new Map();
+  for (let i=0, j=0; i<p.length; i+=3, j+=3) {
+    const k = p[i]+','+p[i+1]+','+p[i+2];
+    map.set(k, [c[j], c[j+1], c[j+2]]);
+  }
+  const verts = []; // 11 floats per vertex: pos3, norm3, col3, uv2
+  const uvq = [[0,0],[1,0],[1,1],[0,1]];
+  for (const [key, col] of map) {
+    const xyz = key.split(',').map(Number);
+    const x=xyz[0], y=xyz[1], z=xyz[2];
+    for (const f of MB_FACES) {
+      const nk = (x+f.d[0])+','+(y+f.d[1])+','+(z+f.d[2]);
+      if (map.has(nk)) continue;
+      const pts = f.c.map(co => [x+co[0]+ox, y+co[1]+oy, -(z+co[2])+oz]);
+      const nw = [f.n[0], f.n[1], -f.n[2]];
+      const u = [pts[1][0]-pts[0][0], pts[1][1]-pts[0][1], pts[1][2]-pts[0][2]];
+      const v = [pts[2][0]-pts[0][0], pts[2][1]-pts[0][1], pts[2][2]-pts[0][2]];
+      const cr = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
+      const dot = cr[0]*nw[0] + cr[1]*nw[1] + cr[2]*nw[2];
+      if (dot < 0) pts.reverse();
+      const order = [0,1,2,0,2,3];
+      for (const oi of order) {
+        const pt = pts[oi];
+        const uv = uvq[oi];
+        verts.push(pt[0], pt[1], pt[2], nw[0], nw[1], nw[2], col[0]/255, col[1]/255, col[2]/255, uv[0], uv[1]);
+      }
+    }
+  }
+  const spanX = (function(){ let a=1e9,b=-1e9; for (let i=0;i<verts.length;i+=11){a=Math.min(a,verts[i]); b=Math.max(b,verts[i]);} return b-a; })();
+  const spanY = (function(){ let a=1e9,b=-1e9; for (let i=0;i<verts.length;i+=11){a=Math.min(a,verts[i+1]); b=Math.max(b,verts[i+1]);} return b-a; })();
+  const spanZ = (function(){ let a=1e9,b=-1e9; for (let i=0;i<verts.length;i+=11){a=Math.min(a,verts[i+2]); b=Math.max(b,verts[i+2]);} return b-a; })();
+  return {data: new Float32Array(verts), vertexCount: verts.length/11, span: [spanX, spanY, spanZ], blockCount: map.size, colorCount: new Set(Array.from({length: draft.c.length/3}, (_,i)=> draft.c[i*3]+','+draft.c[i*3+1]+','+draft.c[i*3+2])).size};
+}
+
+function mat4Perspective(fovyRad, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovyRad / 2.0);
+  const nf = 1.0 / (near - far);
+  return new Float32Array([
+    f/aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far+near)*nf, -1,
+    0, 0, 2*far*near*nf, 0
+  ]);
+}
+
+function mat4LookAt(eye, target, up) {
+  let zx=eye[0]-target[0], zy=eye[1]-target[1], zz=eye[2]-target[2];
+  let zl=Math.hypot(zx,zy,zz)||1; zx/=zl; zy/=zl; zz/=zl;
+  let xx=up[1]*zz-up[2]*zy, xy=up[2]*zx-up[0]*zz, xz=up[0]*zy-up[1]*zx;
+  let xl=Math.hypot(xx,xy,xz)||1; xx/=xl; xy/=xl; xz/=xl;
+  const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+    -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+    -(zx*eye[0]+zy*eye[1]+zz*eye[2]),
+    1
+  ]);
+}
+
+function mat4Mul(a, b) {
+  const out = new Float32Array(16);
+  for (let col=0; col<4; col++) {
+    for (let row=0; row<4; row++) {
+      out[col*4+row] = a[0*4+row]*b[col*4+0] + a[1*4+row]*b[col*4+1] + a[2*4+row]*b[col*4+2] + a[3*4+row]*b[col*4+3];
+    }
+  }
+  return out;
+}
+
+function buildGridLines(spanX, spanY, spanZ) {
+  const out = [];
+  const hx = Math.ceil(Math.max(spanX, 8) / 2) + 2;
+  const hz = Math.ceil(Math.max(spanZ, 8) / 2) + 2;
+  const ext = Math.max(hx, hz);
+  for (let i=-ext; i<=ext; i++) {
+    out.push(i, 0, -ext, i, 0, ext);
+    out.push(-ext, 0, i, ext, 0, i);
+  }
+  return new Float32Array(out);
+}
+// __PURE_JS_END__
+
+(function initMbViewer() {
+  if (typeof document === 'undefined') return;
+  const canvas = document.getElementById('mb-canvas');
+  if (!canvas) return;
+  const gl = canvas.getContext('webgl', {antialias: true, preserveDrawingBuffer: true}) || canvas.getContext('experimental-webgl');
+  const fallbackBox = document.getElementById('mb-fallback');
+  const fallbackImg = document.getElementById('mb-fallback-img');
+  if (!gl) {
+    if (fallbackBox) fallbackBox.style.display = 'block';
+    canvas.style.display = 'none';
+  }
+
+  const VERT = `
+attribute vec3 aPos; attribute vec3 aNorm; attribute vec3 aColor; attribute vec2 aUV;
+uniform mat4 uVP;
+varying vec3 vColor; varying vec3 vNorm; varying vec2 vUV;
+void main() { gl_Position = uVP * vec4(aPos, 1.0); vColor = aColor; vNorm = aNorm; vUV = aUV; }`;
+  const FRAG = `
+precision mediump float;
+varying vec3 vColor; varying vec3 vNorm; varying vec2 vUV;
+uniform float uEdge; uniform float uLit;
+void main() {
+  float e = min(min(vUV.x, 1.0 - vUV.x), min(vUV.y, 1.0 - vUV.y));
+  float ef = (uEdge > 0.0 && e < uEdge) ? 0.68 : 1.0;
+  float d = max(0.0, dot(normalize(vNorm), normalize(vec3(0.45, 0.85, 0.35))));
+  float d2 = max(0.0, dot(normalize(vNorm), normalize(vec3(-0.6, 0.2, -0.4))));
+  float shade = mix(1.0, 0.38 + 0.50*d + 0.16*d2, uLit);
+  gl_FragColor = vec4(vColor * shade * ef, 1.0);
+}`;
+  const LVERT = `attribute vec3 aPos; uniform mat4 uVP; void main(){ gl_Position = uVP * vec4(aPos, 1.0); }`;
+  const LFRAG = `precision mediump float; uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 1.0); }`;
+
+  function compile(type, src) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function makeProg(vs, fs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+
+  let prog = null, lprog = null, vbo = null, lbo = null, cur = null;
+  const loc = {}, lloc = {};
+  if (gl) {
+    prog = makeProg(VERT, FRAG); lprog = makeProg(LVERT, LFRAG);
+    vbo = gl.createBuffer(); lbo = gl.createBuffer();
+    loc.aPos = gl.getAttribLocation(prog, 'aPos'); loc.aNorm = gl.getAttribLocation(prog, 'aNorm');
+    loc.aColor = gl.getAttribLocation(prog, 'aColor'); loc.aUV = gl.getAttribLocation(prog, 'aUV');
+    loc.uVP = gl.getUniformLocation(prog, 'uVP'); loc.uEdge = gl.getUniformLocation(prog, 'uEdge');
+    loc.uLit = gl.getUniformLocation(prog, 'uLit');
+    lloc.aPos = gl.getAttribLocation(lprog, 'aPos'); lloc.uVP = gl.getUniformLocation(lprog, 'uVP');
+    lloc.uColor = gl.getUniformLocation(lprog, 'uColor');
+  }
+
+  const sel = document.getElementById('mb-select');
+  const search = document.getElementById('mb-search');
+  const listBox = document.getElementById('mb-draft-list');
+  const info = document.getElementById('mb-info');
+  const titleEl = document.getElementById('mb-cur-title');
+  const edgeChk = document.getElementById('mb-edges');
+  const litChk = document.getElementById('mb-lit');
+  const rotChk = document.getElementById('mb-rotate');
+  const gridChk = document.getElementById('mb-grid');
+  const bgInput = document.getElementById('mb-bg');
+
+  let curIdx = 0, yaw = 0.65, pitch = 0.48, dist = 40;
+  let target = [0, 5, 0], drag = null;
+  const defaultBg = '#f2f4f8';
+
+  function hexToRgb(h) {
+    const v = parseInt(h.slice(1), 16);
+    return [(v>>16)&255, (v>>8)&255, v&255].map(x => x/255);
+  }
+
+  function resizeCanvas() {
+    if (!gl) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.floor(canvas.clientWidth * dpr), h = Math.floor(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+
+  function draw() {
+    if (!gl || !cur) return;
+    resizeCanvas();
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    const bg = hexToRgb(bgInput.value || defaultBg);
+    gl.clearColor(bg[0], bg[1], bg[2], 1.0);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const proj = mat4Perspective(38 * Math.PI/180, aspect, 0.1, Math.max(1000, dist*20));
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const eye = [target[0] + dist*cp*Math.sin(yaw), target[1] + dist*sp, target[2] + dist*cp*Math.cos(yaw)];
+    const view = mat4LookAt(eye, target, [0,1,0]);
+    const vp = mat4Mul(proj, view);
+
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(loc.uVP, false, vp);
+    gl.uniform1f(loc.uEdge, edgeChk.checked ? 0.035 : 0.0);
+    gl.uniform1f(loc.uLit, litChk.checked ? 1.0 : 0.0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    const stride = 11*4;
+    gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(loc.aNorm); gl.vertexAttribPointer(loc.aNorm, 3, gl.FLOAT, false, stride, 12);
+    gl.enableVertexAttribArray(loc.aColor); gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, stride, 24);
+    gl.enableVertexAttribArray(loc.aUV); gl.vertexAttribPointer(loc.aUV, 2, gl.FLOAT, false, stride, 36);
+    gl.drawArrays(gl.TRIANGLES, 0, cur.vertexCount);
+
+    if (gridChk.checked) {
+      gl.useProgram(lprog);
+      gl.uniformMatrix4fv(lloc.uVP, false, vp);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lbo);
+      gl.enableVertexAttribArray(lloc.aPos); gl.vertexAttribPointer(lloc.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3f(lloc.uColor, 0.80, 0.82, 0.86);
+      const gridVerts = buildGridLines(cur.span[0], cur.span[2], cur.span[2]);
+      gl.bufferData(gl.ARRAY_BUFFER, gridVerts, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.LINES, 0, gridVerts.length/3);
+      // axis cross at origin on floor: X red, Z blue, Y green stub
+      const ax = new Float32Array([-6,0.02,0, 6,0.02,0]);
+      gl.uniform3f(lloc.uColor, 0.85, 0.35, 0.30);
+      gl.bufferData(gl.ARRAY_BUFFER, ax, gl.DYNAMIC_DRAW); gl.drawArrays(gl.LINES, 0, 2);
+      const az = new Float32Array([0,0.02,-6, 0,0.02,6]);
+      gl.uniform3f(lloc.uColor, 0.30, 0.50, 0.85);
+      gl.bufferData(gl.ARRAY_BUFFER, az, gl.DYNAMIC_DRAW); gl.drawArrays(gl.LINES, 0, 2);
+    }
+  }
+
+  function resetView() {
+    yaw = 0.65; pitch = 0.48;
+    const maxSpan = cur ? Math.max(cur.span[0], cur.span[1], cur.span[2], 6) : 20;
+    target = [0, cur ? cur.span[1]*0.5 : 5, 0];
+    dist = maxSpan * 2.1;
+  }
+
+  function renderList(filter) {
+    const q = (filter || '').toLowerCase();
+    listBox.innerHTML = '';
+    MB_DATA.forEach((d, i) => {
+      if (q && !(d.name.toLowerCase().includes(q) || String(i+1).includes(q))) return;
+      const div = document.createElement('div');
+      div.className = 'draft-item' + (i === curIdx ? ' active' : '');
+      div.textContent = (i+1) + '. ' + d.name + ' (' + (d.p.length/3) + ')';
+      div.title = d.name;
+      div.onclick = () => selectDraft(i);
+      listBox.appendChild(div);
+    });
+    if (sel) sel.value = String(curIdx);
+  }
+
+  function selectDraft(i) {
+    if (!MB_DATA.length) return;
+    curIdx = ((i % MB_DATA.length) + MB_DATA.length) % MB_DATA.length;
+    const d = MB_DATA[curIdx];
+    cur = buildDraftMesh(d);
+    if (gl) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, cur.data, gl.STATIC_DRAW);
+    }
+    resetView();
+    if (titleEl) titleEl.textContent = d.name;
+    if (info) info.textContent = `${cur.blockCount} blocks · ${cur.colorCount} colors · size ${cur.span[0]}×${cur.span[1]}×${cur.span[2]} (AJ: X, Y-up, Z)` + (d.in_save_list ? '' : ' · (unlisted draft)');
+    const opts = document.querySelectorAll('[data-mb-dl]');
+    opts.forEach(a => {
+      const k = a.getAttribute('data-mb-dl');
+      if (d.links && d.links[k]) { a.href = d.links[k]; a.style.display = 'inline-block'; }
+      else a.style.display = 'none';
+    });
+    if (fallbackImg && d.links && d.links.preview) fallbackImg.src = d.links.preview;
+    renderList(search ? search.value : '');
+    draw();
+  }
+
+  if (sel) {
+    MB_DATA.forEach((d, i) => {
+      const o = document.createElement('option'); o.value = String(i); o.textContent = (i+1) + '. ' + d.name;
+      sel.appendChild(o);
+    });
+    sel.onchange = () => selectDraft(parseInt(sel.value, 10) || 0);
+  }
+  if (search) search.oninput = () => renderList(search.value);
+  document.getElementById('mb-prev').onclick = () => selectDraft(curIdx - 1);
+  document.getElementById('mb-next').onclick = () => selectDraft(curIdx + 1);
+  document.getElementById('mb-reset').onclick = () => { resetView(); draw(); };
+  document.getElementById('mb-snap').onclick = () => {
+    draw();
+    const a = document.createElement('a');
+    a.download = 'masterblocks_' + (curIdx+1) + '.png';
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  };
+  [edgeChk, litChk, gridChk, bgInput].forEach(el => el && (el.onchange = draw));
+  if (bgInput) bgInput.oninput = draw;
+
+  canvas.oncontextmenu = (e) => e.preventDefault();
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    drag = {x: e.clientX, y: e.clientY, btn: e.button, shift: e.shiftKey};
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.btn === 0 && !drag.shift) {
+      yaw -= dx * 0.008; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * 0.008));
+    } else {
+      const k = dist * 0.0015;
+      const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+      target[0] -= dx*rx*k; target[2] -= dx*rz*k; target[1] += dy*k;
+    }
+    draw();
+  });
+  canvas.addEventListener('pointerup', () => { drag = null; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    dist = Math.max(3, Math.min(600, dist * Math.exp(e.deltaY * 0.001)));
+    draw();
+  }, {passive: false});
+  canvas.addEventListener('dblclick', () => { resetView(); draw(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+    if (e.key === 'ArrowRight') selectDraft(curIdx + 1);
+    else if (e.key === 'ArrowLeft') selectDraft(curIdx - 1);
+  });
+  window.addEventListener('resize', draw);
+
+  function loop() {
+    if (rotChk && rotChk.checked) { yaw += 0.006; draw(); }
+    requestAnimationFrame(loop);
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const dparam = params.get('d');
+  const initial = dparam !== null ? (parseInt(dparam, 10) || 0) : 0;
+  selectDraft(Math.max(0, initial));
+  requestAnimationFrame(loop);
+})();
+'''
+    script = js.replace("__MB_DATA__", data_json)
+    css = r'''
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; background: #f4f6fa; color: #1f2329; height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+header { padding: 10px 18px; background: #fff; border-bottom: 1px solid #dfe3ec; display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+header h1 { font-size: 19px; margin: 0; }
+header a { color: #1565c0; text-decoration: none; font-size: 13px; }
+header p { margin: 0; font-size: 12px; color: #556; }
+.layout { flex: 1; display: flex; min-height: 0; }
+aside { width: 265px; background: #fff; border-right: 1px solid #dfe3ec; display: flex; flex-direction: column; min-height: 0; }
+aside .bar { padding: 8px; border-bottom: 1px solid #eee; }
+aside select, aside input { width: 100%; padding: 6px 8px; font-size: 13px; margin-bottom: 6px; }
+#mb-draft-list { flex: 1; overflow-y: auto; }
+.draft-item { padding: 7px 10px; font-size: 12.5px; cursor: pointer; border-bottom: 1px solid #f0f1f5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.draft-item:hover { background: #eef4ff; }
+.draft-item.active { background: #dbe8ff; font-weight: 600; }
+main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#toolbar { padding: 7px 12px; background: #fff; border-bottom: 1px solid #e3e6ee; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+#toolbar label { user-select: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+button { padding: 5px 10px; border: 1px solid #c8cfde; background: #fff; border-radius: 5px; cursor: pointer; font-size: 12.5px; }
+button:hover { background: #eef4ff; }
+#stage { flex: 1; position: relative; min-height: 0; }
+#mb-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#mb-canvas:active { cursor: grabbing; }
+#mb-info { position: absolute; left: 12px; bottom: 10px; background: rgba(255,255,255,.85); padding: 5px 10px; border-radius: 6px; font-size: 12px; color: #333; pointer-events: none; }
+#mb-fallback { display: none; position: absolute; inset: 0; text-align: center; padding: 20px; background: #f7f8fb; overflow: auto; }
+#mb-fallback img { max-width: 100%; max-height: 70%; }
+#linksbar { padding: 7px 12px; background: #fff; border-top: 1px solid #e3e6ee; font-size: 12.5px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+#linksbar a { color: #1565c0; text-decoration: none; }
+.hint { color: #667; font-size: 11.5px; }
+@media (max-width: 820px) { aside { width: 180px; } }
+'''
+    return f'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MasterBlocks 3D Viewer — Animal Jam Archive</title>
+<style>{css}</style></head>
+<body>
+<header>
+  <h1>MasterBlocks 3D Viewer</h1>
+  <a href="{back_href}">← Back to full archive gallery</a>
+  <p>Self-contained offline WebGL viewer — drag to orbit, Shift+drag/right-drag to pan, scroll to zoom, ←/→ keys or buttons to switch drafts.</p>
+</header>
+<div class="layout">
+  <aside>
+    <div class="bar">
+      <select id="mb-select" title="Select a MasterBlocks draft"></select>
+      <input id="mb-search" type="search" placeholder="Filter drafts (name or number)…">
+    </div>
+    <div id="mb-draft-list"></div>
+  </aside>
+  <main>
+    <div id="toolbar">
+      <button id="mb-prev" type="button">← Prev</button>
+      <button id="mb-next" type="button">Next →</button>
+      <button id="mb-reset" type="button">Reset view</button>
+      <strong id="mb-cur-title"></strong>
+      <label><input id="mb-edges" type="checkbox" checked> Block edges</label>
+      <label><input id="mb-lit" type="checkbox" checked> Shading</label>
+      <label><input id="mb-grid" type="checkbox" checked> Ground grid</label>
+      <label><input id="mb-rotate" type="checkbox"> Auto-rotate</label>
+      <label>Background <input id="mb-bg" type="color" value="#f2f4f8"></label>
+      <button id="mb-snap" type="button">Save screenshot PNG</button>
+    </div>
+    <div id="stage">
+      <canvas id="mb-canvas"></canvas>
+      <div id="mb-fallback"><p>WebGL is unavailable in this browser — showing static isometric preview. Download the .glb or .obj model to view in Blender or another 3D viewer.</p><img id="mb-fallback-img" alt="isometric preview"></div>
+      <div id="mb-info"></div>
+    </div>
+    <div id="linksbar">
+      <span>Download this model:</span>
+      <a data-mb-dl="glb" href="#">glTF binary (.glb) — Blender</a>
+      <a data-mb-dl="obj" href="#">Wavefront (.obj + .mtl)</a>
+      <a data-mb-dl="usdz" href="#">USDZ (.usdz) — Quick Look / USD</a>
+      <a data-mb-dl="stl" href="#">STL (.stl) — 3D print</a>
+      <a data-mb-dl="3mf" href="#">3MF (.3mf) — colored print</a>
+      <a data-mb-dl="csv" href="#">Blocks CSV (D3)</a>
+      <a data-mb-dl="svg" href="#">3-view SVG</a>
+      <span class="hint">No network, libraries, or Animal Jam install required.</span>
+    </div>
+  </main>
+</div>
+<script>{script}</script>
+</body></html>
+'''
+
+
 def _safe_filename(s):
     cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s)).strip().rstrip(".")
     return cleaned[:120] or "draft"
 
 
-def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, include_audio=True):
+def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, include_audio=True, mb_formats=None):
     tracks = tracks if tracks is not None else []
     os.makedirs(out_dir, exist_ok=True)
     paintings_root = os.path.join(out_dir, "paintings")
@@ -2063,6 +3029,16 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
     tr_root = os.path.join(out_dir, "tracks")
     for d in (paintings_root, layers_root, thumbs_root, mb_root, tr_root):
         os.makedirs(d, exist_ok=True)
+    mb_fmt_set = set(DEFAULT_MB_FORMAT_CHOICES if mb_formats is None else mb_formats)
+    unknown_mb = mb_fmt_set - set(DEFAULT_MB_FORMAT_CHOICES)
+    if unknown_mb:
+        raise ValueError(f"unknown MasterBlocks format(s): {sorted(unknown_mb)}")
+    mb_3d_root = os.path.join(mb_root, "3d")
+    mb_d3_root = os.path.join(mb_root, "d3")
+    if mb_fmt_set & {"glb", "obj", "stl", "3mf", "usdz"}:
+        os.makedirs(mb_3d_root, exist_ok=True)
+    if mb_fmt_set & {"d3", "svg"}:
+        os.makedirs(mb_d3_root, exist_ok=True)
 
     rel_paintings = []
     for p in sorted(paintings, key=lambda x: int(x["slot"])):
@@ -2101,6 +3077,7 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         })
 
     rel_mb = []
+    viewer_items = []
     for idx, mb in enumerate(masterblocks):
         obj = json.loads(mb["json_bytes"].decode("utf-8"))
         safe = _safe_filename(mb["name"])
@@ -2113,13 +3090,88 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         preview = render_masterblocks_preview(obj)
         with open(os.path.join(out_dir, png_rel), "wb") as pf:
             pf.write(preview)
+
+        need_mesh = bool(mb_fmt_set & {"glb", "obj", "stl", "3mf", "usdz"})
+        mesh = masterblocks_mesh(obj) if need_mesh else None
+        glb_rel = obj_rel = stl_rel = tmf_rel = usdz_rel = csv_rel = webjson_rel = svg_rel = None
+        vlinks = {"preview": f"{base_name}.png"}
+
+        if "glb" in mb_fmt_set:
+            rel = f"masterblocks/3d/{base_name}.glb"
+            with open(os.path.join(out_dir, rel), "wb") as f:
+                f.write(render_mb_glb(obj, mesh))
+            glb_rel = rel
+            vlinks["glb"] = f"3d/{base_name}.glb"
+        if "obj" in mb_fmt_set:
+            obj_text, mtl_text = render_mb_obj(obj, base_name, mesh)
+            obj_rel = f"masterblocks/3d/{base_name}.obj"
+            mtl_rel = f"masterblocks/3d/{base_name}.mtl"
+            with open(os.path.join(out_dir, obj_rel), "w", encoding="utf-8") as f:
+                f.write(obj_text)
+            with open(os.path.join(out_dir, mtl_rel), "w", encoding="utf-8") as f:
+                f.write(mtl_text)
+            vlinks["obj"] = f"3d/{base_name}.obj"
+        if "stl" in mb_fmt_set:
+            stl_rel = f"masterblocks/3d/{base_name}.stl"
+            with open(os.path.join(out_dir, stl_rel), "wb") as f:
+                f.write(render_mb_stl(obj, mesh))
+            vlinks["stl"] = f"3d/{base_name}.stl"
+        if "3mf" in mb_fmt_set:
+            tmf_rel = f"masterblocks/3d/{base_name}.3mf"
+            with open(os.path.join(out_dir, tmf_rel), "wb") as f:
+                f.write(render_mb_3mf(obj, mesh))
+            vlinks["3mf"] = f"3d/{base_name}.3mf"
+        if "usdz" in mb_fmt_set:
+            usdz_rel = f"masterblocks/3d/{base_name}.usdz"
+            with open(os.path.join(out_dir, usdz_rel), "wb") as f:
+                f.write(render_mb_usdz(obj, mesh))
+            vlinks["usdz"] = f"3d/{base_name}.usdz"
+        if "d3" in mb_fmt_set:
+            csv_rel = f"masterblocks/d3/{base_name}.csv"
+            webjson_rel = f"masterblocks/d3/{base_name}.json"
+            with open(os.path.join(out_dir, csv_rel), "w", encoding="utf-8", newline="") as f:
+                f.write(render_mb_csv(obj))
+            with open(os.path.join(out_dir, webjson_rel), "w", encoding="utf-8") as f:
+                json.dump(render_mb_web_json(obj, mesh), f, indent=2, ensure_ascii=False)
+                f.write("\n")
+            vlinks["csv"] = f"d3/{base_name}.csv"
+        if "svg" in mb_fmt_set:
+            svg_rel = f"masterblocks/d3/{base_name}_views.svg"
+            with open(os.path.join(out_dir, svg_rel), "w", encoding="utf-8") as f:
+                f.write(render_mb_three_view_svg(obj))
+            vlinks["svg"] = f"d3/{base_name}_views.svg"
+
+        viewer_rel = f"masterblocks/viewer.html?d={idx}" if "html" in mb_fmt_set else None
         rel_mb.append({
             "name": mb["name"],
             "in_game_save_list": bool(mb.get("in_save_list")),
             "block_count": mb.get("block_count", len(obj.get("positions", []))),
             "json_file": json_rel,
             "preview_png": png_rel,
+            "glb_file": glb_rel,
+            "obj_file": obj_rel,
+            "stl_file": stl_rel,
+            "threemf_file": tmf_rel,
+            "usdz_file": usdz_rel,
+            "d3_csv": csv_rel,
+            "d3_json": webjson_rel,
+            "three_view_svg": svg_rel,
+            "viewer_url": viewer_rel,
         })
+        viewer_items.append({
+            "name": mb["name"],
+            "in_save_list": bool(mb.get("in_save_list")),
+            "p": [int(p[k]) for p in obj.get("positions", []) for k in ("x", "y", "z")],
+            "c": [int(c[k]) for c in obj.get("colors", []) for k in ("r", "g", "b")],
+            "links": vlinks,
+        })
+
+    viewer_html_rel = None
+    if "html" in mb_fmt_set and viewer_items:
+        viewer_html_rel = "masterblocks/viewer.html"
+        viewer_path = os.path.join(out_dir, viewer_html_rel)
+        with open(viewer_path, "w", encoding="utf-8") as vf:
+            vf.write(render_mb_viewer_html(viewer_items, back_link="../index.html"))
 
     rel_tracks = []
     for idx, t in enumerate(tracks):
@@ -2167,7 +3219,9 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         "notes": [
             "Paintings: flattened full-resolution PNGs in paintings/, game thumbnails in paintings/thumbnails/, and original lossless layer PNGs in paintings/layers/.",
             "Layer PNGs are listed top-to-bottom (Layer001.png is the topmost layer). Stack them from bottom to top for full compositing.",
-            "MasterBlocks: each JSON has 'positions' (grid x,y,z coordinates) and 'colors' (parallel RGBA colors r,g,b,a 0-255) plus 'rotation' and 'flags'. The .png next to it is an approximate 3D preview.",
+            "MasterBlocks: each JSON has 'positions' (integer grid x,y,z cell coordinates) and 'colors' (parallel RGBA colors r,g,b,a 0-255) plus 'rotation' and 'flags'. The .png next to it is an isometric preview.",
+            "MasterBlocks 3D models (masterblocks/3d/): .glb (glTF 2.0 binary with vertex colors, for Blender/Three.js), .obj+.mtl (universal text with per-color materials), .usdz (Apple USD/RealityKit, passes usdchecker --arkit), binary .stl (no color, for 3D printing), .3mf (colored mesh, 1 block = 1 mm for slicers). Interior shared faces between opaque blocks are culled. Coordinates are centered horizontally with base on Y=0 in right-handed Y-up space: X = x_aj + ox, Y = y_aj + oy, Z = -z_aj + oz (exact offset in web JSON).",
+            "MasterBlocks 3D viewer and D3 files: masterblocks/viewer.html is a self-contained offline WebGL 3D viewer for all drafts (no CDN/network needed). masterblocks/d3/ contains per-block CSV (d3.csv) and web JSON (d3.json, format aj-masterblocks-3d/1) with exact AJ grid coordinates and hex colors, plus *_views.svg three-view orthographic charts whose <rect> elements carry data-x/data-y/data-z attributes for D3 selection.",
             "Tracks (Music Sequencer): each .json has BPM, song_length_steps (sixteenth-note steps; seconds = steps / BPM * 0.25 * 60), display_title (resolved from name_def_ids via AJ's 3 title-barrel word lists), instrument_name / instrument_prefab / instrument_engine / unlock metadata per layer, per-layer notes (midi_note, note_name, gain, start_step, duration_steps, and seconds equivalents), and raw_csv (the exact uncompressed AJ track string).",
             "Instrument resolution: track layer patch_def_id is a BundleIDChart DefID (prefab asset Audio/Sequencers/Seq_*), which differs from the prefab's display-name LocalizationChart DefID. Full verified mapping, unlock potion/userVar bits (account-bound userVar 70542), keyzones, and auto-title words are in instruments.json and the Instruments Reference section of index.html.",
             "Track .mid files are standard multi-track MIDI files playable in any DAW/media player (tempo from BPM, 96 PPQ = 24 ticks per game step, velocity = clamp(round(gain*110),1,127)). Each melodic layer uses a General MIDI program matched to its instrument on a non-percussion channel. Drum Kit layers are written to GM channel 10 with keyzone clips mapped to standard GM percussion notes; the original AJ pitches remain unchanged in the JSON notes (midi_note) and raw_csv and are used verbatim on re-import.",
@@ -2175,6 +3229,7 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
             "No Animal Jam installation or proprietary tools are required to view, play, or read these files.",
         ],
         "instrument_catalog_file": "instruments.json",
+        "masterblocks_viewer_html": viewer_html_rel,
         "paintings": rel_paintings,
         "masterblocks": rel_mb,
         "tracks": rel_tracks,
@@ -2225,13 +3280,25 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         parts.append("</div>")
 
     if rel_mb:
-        parts.append("<h2>MasterBlocks (3D)</h2><div class=\"grid\">")
-        for m in rel_mb:
+        parts.append("<h2>MasterBlocks (3D)</h2>")
+        if viewer_html_rel:
+            parts.append(f'<p><a href="{q(viewer_html_rel)}" style="font-size:15px;font-weight:600">Open interactive 3D MasterBlocks viewer (all drafts, orbit/zoom, WebGL)</a> — '
+                         'works offline; use the download links inside it or on each card for Blender (.glb/.obj), Quick Look (.usdz), or 3D printing.</p>')
+        parts.append("<div class=\"grid\">")
+        for i, m in enumerate(rel_mb):
             parts.append("<div class=\"card\">")
             parts.append(f'<a href="{q(m["preview_png"])}"><img loading="lazy" src="{q(m["preview_png"])}" alt="{esc(m["name"])}"></a>')
             parts.append(f'<div class="meta"><strong>{esc(m["name"])}</strong><br>')
-            parts.append(f'{m["block_count"]} blocks — <a href="{q(m["json_file"])}">Block data (.json)</a>')
+            parts.append(f'{m["block_count"]} blocks — <a href="{q(m["json_file"])}">AJ JSON</a>')
             parts.append(f' — <a href="{q(m["preview_png"])}">Preview PNG</a>')
+            extra_links = []
+            if m.get("viewer_url"):
+                extra_links.append(f'<a href="{q(viewer_html_rel)}?d={i}">3D Viewer</a>')
+            for key, label in (("glb_file", ".glb"), ("obj_file", ".obj"), ("usdz_file", ".usdz"), ("threemf_file", ".3mf"), ("stl_file", ".stl"), ("d3_csv", "CSV"), ("three_view_svg", "3-view SVG")):
+                if m.get(key):
+                    extra_links.append(f'<a href="{q(m[key])}">{label}</a>')
+            if extra_links:
+                parts.append('<br>3D / D3: ' + " | ".join(extra_links))
             if not m["in_game_save_list"]:
                 parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
             parts.append("</div></div>")
@@ -2281,6 +3348,7 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         "out": out_dir,
         "paintings_png": len(rel_paintings),
         "masterblocks_json": len(rel_mb),
+        "masterblocks_viewer_html": os.path.join(out_dir, viewer_html_rel) if viewer_html_rel else None,
         "tracks_exported": len(rel_tracks),
         "index_html": os.path.join(out_dir, "index.html"),
     }
@@ -2317,6 +3385,9 @@ def main():
     hp.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks")
     hp.add_argument("--tracks-only", action="store_true", help="export only Music Sequencer tracks")
     hp.add_argument("--no-audio", action="store_true", help="skip synthesized .wav previews (still writes .mid, .json, .png)")
+    hp.add_argument("--mb-formats", default=None,
+                    help="comma-separated MasterBlocks 3D/D3 outputs (default: all of " +
+                         ", ".join(DEFAULT_MB_FORMAT_CHOICES) + "; pass 'none' for original JSON+PNG only)")
 
     ip = sub.add_parser("import", help="import an export bundle into Windows Play Wild")
     ip.add_argument("bundle")
@@ -2410,8 +3481,18 @@ def main():
             paintings, masterblocks = [], []
         if args.no_tracks:
             tracks = []
+        mb_formats_arg = None
+        if args.mb_formats is not None:
+            raw = args.mb_formats.strip().lower()
+            if raw in ("", "none"):
+                mb_formats_arg = []
+            else:
+                mb_formats_arg = [s.strip().lower() for s in raw.split(",") if s.strip()]
+                bad = set(mb_formats_arg) - set(DEFAULT_MB_FORMAT_CHOICES)
+                if bad:
+                    ap.error(f"unknown --mb-formats values: {sorted(bad)}; choices are {list(DEFAULT_MB_FORMAT_CHOICES)} or 'none'")
         summary = write_human_export(args.out, manifest, paintings, masterblocks, tracks,
-                                     include_audio=not args.no_audio)
+                                     include_audio=not args.no_audio, mb_formats=mb_formats_arg)
         print(json.dumps(summary, indent=2))
 
     elif args.cmd == "import":

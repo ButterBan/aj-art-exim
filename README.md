@@ -236,6 +236,35 @@ Verified on the real Intel Mac data:
     relative files only.
   - pure-Python PNG unfiltering was tested bit-exact against synthetic images
     using all five PNG filters (0–4); the game's layer PNGs use filters 0, 1, 2, 4.
+- MasterBlocks 3D / D3 outputs verified on all 26 real drafts:
+  - **USDZ / USD:** all 26 `.usdz` pass macOS Apple `usdchecker -t --arkit` (strict
+    mode, zero warnings, RealityKit compatibility rules) and internal 64-byte
+    entry offset alignment checks. (An initial unaligned prototype was rejected
+    by `usdchecker` and fixed by padding the ZIP local-header extra field.)
+  - **`.glb`:** validated binary header/chunk lengths, JSON/BIN chunk alignment,
+    bufferView byte offsets/lengths, accessor `min`/`max` matching vertex data,
+    index bounds, and CCW-outward winding against normals; additionally rendered
+    back from exported `.glb` bytes with a Python z-buffer triangle rasterizer and
+    visually compared against AJ's isometric previews (geometry and orientation match).
+  - **`.obj`+`.mtl`, `.stl`, `.3mf`, `.csv`, `.json`, `.svg`:** `.obj` vertex/face
+    indices and `usemtl` material names verified against `.mtl` definitions;
+    binary `.stl` size = `84 + 50*triangle_count`; `.3mf` ZIP CRCs and all three XML
+    parts parsed with ElementTree, triangle vertex/material indices checked and
+    `.3mf` triangle counts equal `.stl` counts; SVG parses as XML with `data-*`
+    attributes; CSV/web JSON row and block counts match.
+  - **WebGL viewer:** JavaScript syntax checked with `node --check`; pure JS mesh
+    builder face counts and unit normals verified in Node to match Python's mesh
+    builder on all 26 drafts; and `masterblocks/viewer.html` opened via `file://`
+    in **headless Google Chrome with SwiftShader WebGL** (`?d=13` and `?d=2` deep
+    links) with zero console/shader errors and screenshots visually verified
+    (sidebar selection, 3D model, edges/shading, ground grid, and links all rendered).
+  - All relative links in `index.html` and `viewer.html` verified to point to
+    existing files. `tools/blender_import_grid.py` passed Python AST/syntax checks.
+- **Not tested in real runtime:** Blender itself (not installed on the Mac —
+  `.glb` follows glTF 2.0 spec and passed structural/mesh checks, but native Blender
+  import and `tools/blender_import_grid.py` execution inside Blender are untested),
+  USDZ in macOS Quick Look GUI (`qlmanage -t` headless hung, so `usdchecker` CLI and
+  Python z-buffer renders were used instead), and slicers importing `.3mf`.
 - Python `import` tested end-to-end against **simulated** Windows targets (mock
   registry via `JsonPrefs` / `--registry-json` and temp folders), covering:
   a fresh/different target `cryptoKey`, different `--target-id`, occupied slot
@@ -291,8 +320,10 @@ python3 aj_art_exim.py human-export --bundle ajpw-art-export.zip --out ./human-a
 Options: `--out DIR` (required), and `--bundle PATH` **or** direct-source options
 `--data-dir`, `--plist`, `--source-id` (same defaults and auto-detection as
 `export`). Also supports `--tracks-only` (just music tracks), `--no-tracks`
-(skip tracks), and `--no-audio` (skip synthesized `.wav` previews — still writes
-`.json`, `.mid`, and piano-roll `.png`). Standard library only; pure-Python PNG
+(skip tracks), `--no-audio` (skip synthesized `.wav` previews — still writes
+`.json`, `.mid`, and piano-roll `.png`), and `--mb-formats LIST` (comma-separated
+MasterBlocks 3D/D3 formats; default is all of `html,glb,obj,stl,3mf,usdz,d3,svg`,
+pass `none` for just the original AJ JSON + isometric PNG). Standard library only; pure-Python PNG
 decoding takes roughly 75–110 seconds for 17 multi-layer paintings, plus ~11–18
 seconds to render 9 tracks with audio (~11 MB of art plus ~20 MB of tracks).
 
@@ -331,6 +362,115 @@ Output layout:
   companion to each `.json` model. This preview is a
   convenience render (painter's-order isometric cubes); the `.json` is the exact,
   authoritative block data.
+- `masterblocks/viewer.html` — **interactive offline 3D visualizer** for all
+  MasterBlocks drafts (self-contained WebGL1, zero external scripts or CDN calls).
+  Open directly from disk (`file://`) or click through from `index.html`. Supports
+  draft list + filter search, dropdown, prev/next buttons and `←`/`→` keys, deep
+  links (`viewer.html?d=13` opens the 14th draft, 0-based index), drag to orbit,
+  Shift+drag/right-drag to pan, scroll to zoom, double-click reset, toggles for
+  block edges, lighting, ground grid, and auto-rotate, background color picker,
+  PNG screenshot export, per-model download links, and an automatic static-PNG
+  fallback if WebGL is unavailable.
+- `masterblocks/3d/` — 3D model files per draft (`NNN_<safe-name>` basename):
+  - `.glb` — **glTF 2.0 binary** with vertex colors (`COLOR_0` linear float RGBA),
+    normals, and indexed triangles. Best single-file choice for Blender,
+    Three.js (`GLTFLoader`), Babylon.js, `<model-viewer>`, etc.
+  - `.obj` + `.mtl` — **Wavefront text mesh** (quad faces grouped by color with a
+    `usemtl` material per unique color; `.mtl` `Kd` in linear RGB). Universal
+    fallback for Blender and nearly every 3D tool.
+  - `.usdz` — **Apple USDZ** package (`model.usda` first entry, uncompressed and
+    64-byte aligned, per-mesh `displayColor`/`displayOpacity` in linear color).
+    For macOS/iOS Quick Look, RealityKit, and USD pipelines.
+  - `.stl` — **binary STL** triangle mesh (no color — STL never stores color).
+    1 AJ block = 1 STL unit (unitless in slicer; scale in your slicer).
+  - `.3mf` — **3MF** Core package with `<basematerials>` base colors and per-triangle
+    `p1` material indices, declared in **millimeters** with 1 AJ block = 1 mm
+    (a 24-block model is 24 mm wide — scale up/down in PrusaSlicer, OrcaSlicer,
+    Bambu Studio, Cura, etc.). Interior shared faces are culled in all mesh formats.
+- `masterblocks/d3/` — **D3 / web-data friendly outputs** per draft:
+  - `.csv` — one row per block: `index,x,y,z,r,g,b,a,color_hex`. Load directly with
+    `d3.csv(...)`. Coordinates are **exact original AJ integer grid coordinates**.
+  - `.json` — normalized viewer/data JSON (`format: "aj-masterblocks-3d/1"`) with
+    `blocks` (`x`, `y`, `z`, `color` hex, `rgba` array), `block_count`,
+    `exposed_face_count`, `origin_offset` (`[ox, oy, oz]`), and `axis_note`.
+  - `*_views.svg` — crisp **three-view orthographic SVG chart** (top, front, side;
+    one `<rect>` per visible grid pixel). Every `<rect>` carries `data-x`, `data-y`,
+    `data-z` (original AJ grid coords) and `data-rgb` attributes, so D3 can select,
+    filter, restyle, or bind data to individual blocks in each view.
+
+### MasterBlocks 3D coordinate convention and face culling
+
+Verified on all 26 real MasterBlocks drafts on the investigated Mac:
+`positions` are integer grid cells (x in `-16..15`, y in `0..31` starting at the
+floor, z in `-11..8`; no duplicate cells), `colors` is parallel with `a = 255`
+for every block, `rotation` was `{"x":0,"y":0}` and `flags` `0` on all drafts.
+Drafts range from 141 to 929 blocks (6,343 total), with only ~6–12 unique colors
+per draft.
+
+- Each block at integer `(x, y, z)` occupies the unit cube
+  `[x, x+1] × [y, y+1] × [z, z+1]` (matching the existing isometric preview).
+- Unity/AJ is **left-handed, Y-up**; Blender, glTF, USD, and OBJ conventions are
+  **right-handed**. Mesh exporters convert to **right-handed Y-up** with:
+
+  `X = x_aj + ox`, `Y = y_aj + oy`, `Z = -z_aj + oz`
+
+  where `ox, oz` center the model's X and Z bounds around `0` and `oy` places its
+  lowest cube face on `Y = 0`. The exact `[ox, oy, oz]` is recorded in the web JSON
+  and OBJ header comments (also in `masterblocks_mesh()`'s return). Triangle
+  winding is CCW-outward in right-handed space (checked in tests). Blender's glTF
+  importer automatically converts glTF Y-up to Blender Z-up and stands models on
+  the Blender ground plane (Z=0). STL and 3MF keep the same right-handed orientation
+  (STL/3MF slicers treat Z as up in many tools — rotate or orient in slicer if needed;
+  Blender's glTF importer handles up-axis conversion for `.glb` automatically).
+- **Interior face culling:** faces shared by two adjacent opaque blocks are omitted
+  (saves ~60% of triangles and makes files smaller and cleaner in Blender). Colors
+  use **sRGB→linear conversion** for glTF `COLOR_0`, OBJ `.mtl` `Kd`, and USD
+  `displayColor` so renderers using linear color space reproduce AJ's sRGB block
+  colors accurately. `.3mf` `displaycolor` uses the exact sRGB hex (`#RRGGBBFF`).
+
+### Recommended formats by tool (and how to use them)
+
+- **Blender (best interchange): use `.glb`.** In Blender: *File → Import → glTF 2.0
+  (.glb/.gltf)*. One file per model, native materials/vertex colors, fast import,
+  upright on Z=0. Use `.obj` (with sibling `.mtl` in the same folder) if you want
+  plain-text editing or an older importer. To assemble **all** exported models into
+  one labeled grid scene in a `.blend` file (and optionally render an overview
+  PNG), a helper script is included — run it **inside Blender** (tested for syntax
+  only; Blender itself was not installed on the test Mac):
+
+  ```sh
+  blender --background --python tools/blender_import_grid.py --       /path/to/aj-human-backup/masterblocks/3d --out masterblocks_grid.blend       --render masterblocks_grid.png
+  ```
+
+  Options after `--`: `--format glb|obj`, `--cols N`, `--spacing FLOAT`, `--out PATH`,
+  `--render PATH`.
+- **D3.js / data visualization:** D3 is primarily a **2D DOM/SVG/Canvas data-binding
+  library**, not a 3D mesh engine — so there isn't a single "D3 3D file format".
+  What D3 understands natively are **JSON, CSV, and SVG DOM elements**, all provided
+  in `masterblocks/d3/` with exact AJ grid coordinates:
+
+  ```js
+  // With D3 v7 loaded (in Observable via d3 = require("d3"), or in an HTML page with D3):
+  const blocks = await d3.csv("path/to/000_...csv", d3.autoType);
+  // blocks -> [{index, x, y, z, r, g, b, a, color_hex}, ...] in exact AJ grid coords.
+
+  const svgText = await (await fetch("path/to/000_..._views.svg")).text();
+  const svgDoc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+  const rects = d3.select(svgDoc.documentElement).selectAll("rect[data-x]");
+  // rects are 2D view <rect> elements carrying data-x / data-y / data-z / data-rgb
+  // (in Observable, use FileAttachment("..._views.svg").text() instead of fetch).
+  ```
+  For **interactive 3D in a browser**, use our self-contained WebGL `viewer.html`
+  (no dependencies, handles ~1,000 cubes at 60fps), or load the `.glb` files into
+  **Three.js** / **`<model-viewer>`** (`.glb` is the standard web 3D format for both).
+- **macOS Quick Look / iOS / RealityKit:** `.usdz` — opens in Quick Look or Reality
+  Converter/Composer Pro, and all 26 pass Apple's strict `usdchecker -t --arkit`.
+- **3D printing:** `.3mf` (keeps block colors) or `.stl` (universal, single-color;
+  rotate to Z-up in your slicer if needed since coordinates are Y-up). Shared faces
+  between adjacent opaque blocks are removed for **all** colors, so the exported
+  mesh is one continuous outer boundary surface rather than hundreds of separate
+  overlapping cube shells — slicers handle this cleanly (use your slicer's standard
+  mesh check if your model touches only at corners/edges in a few places).
 - `tracks/NNN_<safe-name>.json` — human-readable track data:
   - `bpm` (quarter-note BPM), `song_length_steps` (sixteenth-note steps),
     `duration_seconds` (`steps / bpm * 15.0`, matching AJ's `GetSongLengthInSeconds`),
