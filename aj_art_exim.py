@@ -9,6 +9,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import html
 import io
 import json
 import os
@@ -19,6 +20,7 @@ import struct
 import sys
 import tempfile
 import time
+import urllib.parse
 import zipfile
 import zlib
 
@@ -681,6 +683,34 @@ def _png_chunk(ctype, data):
             struct.pack(">I", zlib.crc32(ctype + data) & MASK32))
 
 
+_EVEN_MASK_CACHE = {}
+import re as _re
+_NONZERO_ALPHA_RE = _re.compile(rb"[\x01-\xff]")
+
+
+def _even_mask(lanes):
+    m = _EVEN_MASK_CACHE.get(lanes)
+    if m is None:
+        m = int.from_bytes(b"\xff\x00" * lanes, "little")
+        _EVEN_MASK_CACHE[lanes] = m
+    return m
+
+
+def _prefix_sum_mod256(plane):
+    n = len(plane)
+    if n <= 1:
+        return plane
+    sp = bytearray(2 * n)
+    sp[0::2] = plane
+    x = int.from_bytes(sp, "little")
+    mask = _even_mask(n)
+    s = 16
+    while s < 16 * n:
+        x = (x + (x << s)) & mask
+        s <<= 1
+    return x.to_bytes(2 * n, "little")[0:2 * n:2]
+
+
 def read_png_rgba(data):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
@@ -703,6 +733,7 @@ def read_png_rgba(data):
     bpp = 4 if ct == 6 else 3
     raw = zlib.decompress(bytes(idat))
     stride = w * bpp
+    row_bytes = stride
     out = bytearray(w * h * 4)
     prev = bytearray(stride)
     idx = 0
@@ -712,15 +743,31 @@ def read_png_rgba(data):
         row = bytearray(raw[idx:idx + stride])
         idx += stride
         if ftype == 1:
-            for i in range(bpp, stride):
-                row[i] = (row[i] + row[i - bpp]) & 255
+            for c in range(bpp):
+                row[c::bpp] = _prefix_sum_mod256(bytes(row[c::bpp]))
         elif ftype == 2:
-            for i in range(stride):
-                row[i] = (row[i] + prev[i]) & 255
+            sp = bytearray(2 * row_bytes)
+            sp[0::2] = row
+            a = int.from_bytes(sp, "little")
+            sp2 = bytearray(2 * row_bytes)
+            sp2[0::2] = prev
+            b = int.from_bytes(sp2, "little")
+            s = ((a + b) & _even_mask(row_bytes)).to_bytes(2 * row_bytes, "little")
+            row = bytearray(s[0:2 * row_bytes:2])
         elif ftype == 3:
-            for i in range(stride):
-                left = row[i - bpp] if i >= bpp else 0
-                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 255
+            for i in range(bpp):
+                plane = row[i::bpp]
+                prev_plane = bytes(prev[i::bpp])
+                n = len(plane)
+                # average filter per plane: row[i] = (row[i] + ((left+prev)>>1)) & 255, sequential left
+                r = row[i::bpp]
+                out_p = bytearray(n)
+                left = 0
+                for k in range(n):
+                    val = (r[k] + ((left + prev_plane[k]) >> 1)) & 255
+                    out_p[k] = val
+                    left = val
+                row[i::bpp] = out_p
         elif ftype == 4:
             for i in range(stride):
                 a = row[i - bpp] if i >= bpp else 0
@@ -730,6 +777,8 @@ def read_png_rgba(data):
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 row[i] = (row[i] + pr) & 255
+        elif ftype != 0:
+            raise ValueError(f"unsupported PNG filter {ftype}")
         prev = row
         if bpp == 4:
             out[y * stride:(y + 1) * stride] = row
@@ -765,9 +814,11 @@ def composite_layers(layers_bytes):
             raise ValueError("layer size mismatch")
         for y in range(h):
             rs = y * stride
-            if not any(px[rs + 3:rs + stride:4]):
+            alphas = px[rs + 3:rs + stride:4]
+            if not any(alphas):
                 continue
-            for i in range(rs, rs + stride, 4):
+            for m in _NONZERO_ALPHA_RE.finditer(alphas):
+                i = rs + m.start() * 4
                 sa = px[i + 3]
                 if sa == 255:
                     base[i] = px[i]
@@ -801,6 +852,239 @@ def flatten_bundle(bundle_path, out_dir):
     return written
 
 
+def _fill_quad(canvas, width, height, pts, rgb):
+    ys = [p[1] for p in pts]
+    ymin = max(0, int(min(ys)))
+    ymax = min(height - 1, int(max(ys)) + 1)
+    n = len(pts)
+    for y in range(ymin, ymax + 1):
+        yc = y + 0.5
+        xs = []
+        for i in range(n):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            if (y1 <= yc < y2) or (y2 <= yc < y1):
+                t = (yc - y1) / (y2 - y1)
+                xs.append(x1 + t * (x2 - x1))
+        if len(xs) < 2:
+            continue
+        xs.sort()
+        for k in range(0, len(xs) - 1, 2):
+            x0 = max(0, int(xs[k] + 0.5))
+            x1 = min(width - 1, int(xs[k + 1] + 0.5))
+            if x1 >= x0:
+                s = (y * width + x0) * 4
+                e = (y * width + x1 + 1) * 4
+                canvas[s:e] = bytes((rgb[0], rgb[1], rgb[2], 255)) * (x1 - x0 + 1)
+
+
+def render_masterblocks_preview(obj, width=960, height=760):
+    positions = obj.get("positions") or []
+    colors = obj.get("colors") or []
+    bg = (240, 242, 246, 255)
+    canvas = bytearray(bg * (width * height))
+
+    import math
+    cos30 = math.sqrt(3) / 2.0
+    sin30 = 0.5
+
+    def proj(x, y, z):
+        return ((x - z) * cos30, (x + z) * sin30 - y)
+
+    blocks = []
+    for i, pos in enumerate(positions):
+        x, y, z = float(pos["x"]), float(pos["y"]), float(pos["z"])
+        if i < len(colors):
+            c = colors[i]
+            rgb = (int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)))
+        else:
+            rgb = (200, 200, 200)
+        blocks.append((x, y, z, rgb))
+
+    if not blocks:
+        return write_png_rgba(width, height, canvas)
+
+    min_sx = min(proj(x, y, z)[0] for x, y, z, _ in blocks)
+    max_sx = max(proj(x + 1, y + 1, z + 1)[0] for x, y, z, _ in blocks)
+    min_sy = min(proj(x, y + 1, z)[1] for x, y, z, _ in blocks)
+    max_sy = max(proj(x, y, z + 1)[1] for x, y, z, _ in blocks)
+    # include all 8 corners for exact bounds
+    corners_sy = [proj(x + dx, y + dy, z + dz)[1] for x, y, z, _ in blocks for dx in (0, 1) for dy in (0, 1) for dz in (0, 1)]
+    corners_sx = [proj(x + dx, y + dy, z + dz)[0] for x, y, z, _ in blocks for dx in (0, 1) for dy in (0, 1) for dz in (0, 1)]
+    min_sx, max_sx = min(corners_sx), max(corners_sx)
+    min_sy, max_sy = min(corners_sy), max(corners_sy)
+
+    span_x = max(1e-6, max_sx - min_sx)
+    span_y = max(1e-6, max_sy - min_sy)
+    scale = min((width - 60) / span_x, (height - 60) / span_y)
+    off_x = (width - span_x * scale) / 2.0 - min_sx * scale
+    off_y = (height - span_y * scale) / 2.0 - min_sy * scale
+
+    def p2d(x, y, z):
+        sx, sy = proj(x, y, z)
+        return (sx * scale + off_x, sy * scale + off_y)
+
+    blocks.sort(key=lambda b: (0.866 * (b[0] + 0.5) + 1.0 * (b[1] + 0.5) + 0.866 * (b[2] + 0.5)))
+
+    for x, y, z, (r, g, b) in blocks:
+        # +x side face
+        pts = [p2d(x + 1, y, z), p2d(x + 1, y + 1, z), p2d(x + 1, y + 1, z + 1), p2d(x + 1, y, z + 1)]
+        _fill_quad(canvas, width, height, pts, (int(r * 0.78), int(g * 0.78), int(b * 0.78)))
+        # +z side face
+        pts = [p2d(x, y, z + 1), p2d(x + 1, y, z + 1), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
+        _fill_quad(canvas, width, height, pts, (int(r * 0.60), int(g * 0.60), int(b * 0.60)))
+        # top face (y + 1)
+        pts = [p2d(x, y + 1, z), p2d(x + 1, y + 1, z), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
+        _fill_quad(canvas, width, height, pts, (r, g, b))
+
+    return write_png_rgba(width, height, canvas)
+
+
+def _safe_filename(s):
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s)).strip().rstrip(".")
+    return cleaned[:120] or "draft"
+
+
+def write_human_export(out_dir, manifest, paintings, masterblocks):
+    os.makedirs(out_dir, exist_ok=True)
+    paintings_root = os.path.join(out_dir, "paintings")
+    layers_root = os.path.join(paintings_root, "layers")
+    thumbs_root = os.path.join(paintings_root, "thumbnails")
+    mb_root = os.path.join(out_dir, "masterblocks")
+    for d in (paintings_root, layers_root, thumbs_root, mb_root):
+        os.makedirs(d, exist_ok=True)
+
+    rel_paintings = []
+    for p in sorted(paintings, key=lambda x: int(x["slot"])):
+        slot = int(p["slot"])
+        flat_name = f"slot-{slot:02d}.png"
+        with zipfile.ZipFile(io.BytesIO(p["data"])) as z:
+            bottom_to_top = sorted(z.namelist(), reverse=True)
+            flat_png = composite_layers([z.read(n) for n in bottom_to_top])
+            ldir_rel = f"paintings/layers/slot-{slot:02d}"
+            ldir_abs = os.path.join(out_dir, ldir_rel)
+            os.makedirs(ldir_abs, exist_ok=True)
+            layer_files = []
+            for n in sorted(z.namelist()):
+                lname = n if n.endswith(".png") else f"{n}.png"
+                with open(os.path.join(ldir_abs, lname), "wb") as lf:
+                    lf.write(z.read(n))
+                layer_files.append(f"{ldir_rel}/{lname}")
+        with open(os.path.join(paintings_root, flat_name), "wb") as f:
+            f.write(flat_png)
+
+        thumb_rel = None
+        if p.get("thumb_data") is not None:
+            tname = f"thumb-{slot:02d}.png"
+            with open(os.path.join(thumbs_root, tname), "wb") as tf:
+                tf.write(p["thumb_data"])
+            thumb_rel = f"paintings/thumbnails/{tname}"
+
+        rel_paintings.append({
+            "slot": slot,
+            "original_filename": p["filename"],
+            "md5": p["md5"],
+            "layers_count": p["layers"],
+            "flattened_png": f"paintings/{flat_name}",
+            "thumbnail_png": thumb_rel,
+            "original_layer_pngs_top_to_bottom": layer_files,
+        })
+
+    rel_mb = []
+    for idx, mb in enumerate(masterblocks):
+        obj = json.loads(mb["json_bytes"].decode("utf-8"))
+        safe = _safe_filename(mb["name"])
+        base_name = f"{idx:03d}_{safe}"
+        json_rel = f"masterblocks/{base_name}.json"
+        png_rel = f"masterblocks/{base_name}.png"
+        pretty = json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+        with open(os.path.join(out_dir, json_rel), "w", encoding="utf-8") as jf:
+            jf.write(pretty)
+        preview = render_masterblocks_preview(obj)
+        with open(os.path.join(out_dir, png_rel), "wb") as pf:
+            pf.write(preview)
+        rel_mb.append({
+            "name": mb["name"],
+            "in_game_save_list": bool(mb.get("in_save_list")),
+            "block_count": mb.get("block_count", len(obj.get("positions", []))),
+            "json_file": json_rel,
+            "preview_png": png_rel,
+        })
+
+    catalog = {
+        "format": "aj-art-exim-human-readable/1",
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "source_id": str(manifest["source_id"]),
+        "notes": [
+            "Paintings: flattened full-resolution PNGs in paintings/, game thumbnails in paintings/thumbnails/, and original lossless layer PNGs in paintings/layers/.",
+            "Layer PNGs are listed top-to-bottom (Layer001.png is the topmost layer). Stack them from bottom to top for full compositing.",
+            "MasterBlocks: each JSON has 'positions' (grid x,y,z coordinates) and 'colors' (parallel RGBA colors r,g,b,a 0-255) plus 'rotation' and 'flags'. The .png next to it is an approximate 3D preview.",
+            "No Animal Jam installation or proprietary tools are required to view these files.",
+        ],
+        "paintings": rel_paintings,
+        "masterblocks": rel_mb,
+    }
+    with open(os.path.join(out_dir, "index.json"), "w", encoding="utf-8") as f:
+        json.dump(catalog, f, indent=2, ensure_ascii=False)
+
+    def q(rel):
+        return urllib.parse.quote(rel, safe="/")
+
+    def esc(s):
+        return html.escape(str(s), quote=True)
+
+    parts = [
+        "<!doctype html>",
+        '<html lang="en"><head><meta charset="utf-8">',
+        "<title>Animal Jam Art Archive</title>",
+        "<style>",
+        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;margin:24px;background:#f7f8fa;color:#222}",
+        "h1,h2{margin-bottom:6px}p.sub{color:#555;margin-top:0}",
+        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px}",
+        ".card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;box-shadow:0 1px 3px rgba(0,0,0,.06)}",
+        ".card img{width:100%;height:auto;display:block;background:#eee;border:1px solid #eee}",
+        ".meta{font-size:13px;color:#444;margin-top:8px;line-height:1.5}",
+        "a{color:#1565c0;text-decoration:none}a:hover{text-decoration:underline}",
+        "</style></head><body>",
+        "<h1>Animal Jam Art Archive</h1>",
+        f'<p class="sub">Exported from local Animal Jam (Play Wild) saves on {esc(catalog["created_at"])} — '
+        f'{len(rel_paintings)} paintings and {len(rel_mb)} MasterBlocks drafts. Open any image or JSON directly.</p>',
+        "<h2>Paintings (2D)</h2><div class=\"grid\">",
+    ]
+    for p in rel_paintings:
+        parts.append("<div class=\"card\">")
+        parts.append(f'<a href="{q(p["flattened_png"])}"><img loading="lazy" src="{q(p["flattened_png"])}" alt="slot {p["slot"]}"></a>')
+        parts.append(f'<div class="meta"><strong>Slot {p["slot"]}</strong> — {p["layers_count"]} layers<br>')
+        parts.append(f'<a href="{q(p["flattened_png"])}">Full-resolution PNG</a>')
+        if p.get("thumbnail_png"):
+            parts.append(f' | <a href="{q(p["thumbnail_png"])}">Thumbnail</a>')
+        parts.append("<br>Original layers (top to bottom): ")
+        parts.append(", ".join(f'<a href="{q(lp)}">L{i+1:03d}</a>' for i, lp in enumerate(p["original_layer_pngs_top_to_bottom"])))
+        parts.append("</div></div>")
+
+    parts.append("</div><h2>MasterBlocks (3D)</h2><div class=\"grid\">")
+    for m in rel_mb:
+        parts.append("<div class=\"card\">")
+        parts.append(f'<a href="{q(m["preview_png"])}"><img loading="lazy" src="{q(m["preview_png"])}" alt="{esc(m["name"])}"></a>')
+        parts.append(f'<div class="meta"><strong>{esc(m["name"])}</strong><br>')
+        parts.append(f'{m["block_count"]} blocks — <a href="{q(m["json_file"])}">Block data (.json)</a>')
+        parts.append(f' — <a href="{q(m["preview_png"])}">Preview PNG</a>')
+        if not m["in_game_save_list"]:
+            parts.append('<br><span style="color:#888">(not in original in-game save list)</span>')
+        parts.append("</div></div>")
+    parts.append("</div></body></html>\n")
+
+    with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
+        f.write("\n".join(parts))
+
+    return {
+        "out": out_dir,
+        "paintings_png": len(rel_paintings),
+        "masterblocks_json": len(rel_mb),
+        "index_html": os.path.join(out_dir, "index.html"),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -818,6 +1102,15 @@ def main():
     fp = sub.add_parser("flatten", help="render paintings to flattened PNG images outside the game")
     fp.add_argument("bundle")
     fp.add_argument("--out-dir", required=True)
+
+    hp = sub.add_parser("human-export",
+                        help="export everything in open, human-friendly formats (.png, .json, index.html)")
+    hp.add_argument("--out", required=True, help="output directory")
+    hp.add_argument("--bundle", default=None,
+                    help="optional existing export bundle (.zip or folder) to convert instead of reading Mac saves")
+    hp.add_argument("--data-dir", default=default_data_dir())
+    hp.add_argument("--plist", default=default_mac_plist())
+    hp.add_argument("--source-id", default=None)
 
     ip = sub.add_parser("import", help="import an export bundle into Windows Play Wild")
     ip.add_argument("bundle")
@@ -872,6 +1165,18 @@ def main():
     elif args.cmd == "flatten":
         files = flatten_bundle(args.bundle, args.out_dir)
         print(f"wrote {len(files)} PNG files to {args.out_dir}")
+
+    elif args.cmd == "human-export":
+        if args.bundle:
+            manifest, paintings, masterblocks = read_bundle(args.bundle)
+        else:
+            src_strings = read_mac_plist_strings(args.plist)
+            sid = args.source_id or detect_source_id(args.data_dir, src_strings)
+            manifest, paintings, masterblocks = collect_source_export(
+                args.data_dir, src_strings, sid
+            )
+        summary = write_human_export(args.out, manifest, paintings, masterblocks)
+        print(json.dumps(summary, indent=2))
 
     elif args.cmd == "import":
         manifest, paintings, masterblocks = read_bundle(args.bundle)

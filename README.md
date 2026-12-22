@@ -38,12 +38,44 @@ using that machine's own `ObscuredPrefs` key and rewrites IDs/slots/checksums.
    game's own MD5 checksum entries; every exported MasterBlocks draft is
    decrypted and verified with `xxHash32` before export.
 
-   Optional: render flattened full-resolution PNG previews outside the game
-   (pure Python PNG decoder, takes a couple of minutes for many layered files):
+### Human-readable archival export (`human-export`)
 
-   ```sh
-   python3 aj_art_exim.py flatten ajpw-art-export.zip --out-dir previews
-   ```
+For long-term preservation **independent of Animal Jam**, export everything in
+open standard formats (`.png` images and `.json` data files) with a local web
+gallery:
+
+```sh
+python3 aj_art_exim.py human-export --out ~/Documents/aj-art-exim-human-backup
+```
+
+This reads the Mac's local saves directly (same `--data-dir`, `--plist`,
+`--source-id` options as `export`, or pass `--bundle existing-export.zip` to
+convert an already-exported bundle). Uses only Python's standard library; pure
+Python PNG decoding takes ~90 seconds for 17 multi-layer paintings.
+
+Output layout:
+- `index.html` — open in any browser for an offline gallery of all paintings
+  and 3D MasterBlocks previews (no network or AJ installation needed).
+- `index.json` — catalog of every file, original IDs/slots, MD5s, and format notes.
+- `paintings/slot-00.png` … `paintings/slot-16.png` — **flattened full-resolution
+  PNGs** (1880x1536) with layers properly composited.
+- `paintings/thumbnails/thumb-XX.png` — the game's own thumbnails with `.png`
+  extensions.
+- `paintings/layers/slot-XX/Layer001.png` … — **original lossless layer PNGs**
+  (byte-identical to the layer PNGs inside AJ's save ZIPs), for editing or
+  re-importing into image editors as separate layers. Listed top-to-bottom
+  (`Layer001.png` is the topmost layer).
+- `masterblocks/000_<name>.json` — **pretty-printed standard JSON** containing
+  the full draft data (`name`, `rotation`, `positions` array of grid `x,y,z`
+  coordinates, parallel `colors` array of `{r,g,b,a}` 0–255 RGBA values, `flags`).
+  Everything needed to recreate the 3D model in any voxel/3D tool.
+- `masterblocks/000_<name>.png` — rendered isometric 3D **preview PNG** of each
+  MasterBlocks model so the builds can be viewed as images too. (Preview is a
+  helper render; the `.json` is the exact authoritative block data.)
+
+A machine-compatible `export` bundle remains the way to import drafts back into
+Play Wild itself (`human-export` output is for viewing/recreation, not for
+feeding to `import`).
 
 2. **Copy both `ajpw-art-export.zip` and `windows-import.ps1`** (or
    `aj_art_exim.py` if using Python) to the Windows machine.
