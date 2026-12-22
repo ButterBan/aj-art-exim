@@ -246,8 +246,8 @@ Two commands produce images and standard files readable **without Animal Jam**:
 ### `human-export` (full archive: PNGs + JSONs + offline HTML gallery)
 
 ```sh
-# Read straight from this Mac's local saves:
-python3 aj_art_exim.py human-export --out ~/Documents/aj-art-exim-human-backup
+# Read straight from local macOS saves:
+python3 aj_art_exim.py human-export --out ./aj-human-backup
 
 # Or convert an existing machine-compatible export bundle:
 python3 aj_art_exim.py human-export --bundle ajpw-art-export.zip --out ./human-archive
@@ -362,36 +362,20 @@ repo — never commit real artwork bundles to a public repository):
   into AJ's exact compressed payload format (so editing notes or `bpm` in this JSON
   and re-importing applies your edits). Tracks have no file checksum preferences.
 
-## Backups produced during the original investigation (this Mac)
-
-For reference on the original Intel Mac, three backup sets were generated outside
-the repo (none of them committed to git):
-- `~/Documents/aj-art-exim-backup` — machine-compatible export folder
-  (`verify`-passed; 17 paintings, 26 MasterBlocks JSONs, and 9 music track JSONs).
-- `~/Documents/aj-art-exim-human-backup` — `human-export` output (art PNGs/JSONs,
-  track `.json`/`.mid`/`.wav`/`.png` files, `index.html` gallery/player).
-- `~/Desktop/ajpw-transfer/` — ready-to-copy Windows folder containing
-  `ajpw-art-export.zip` (with tracks), `windows-import.ps1`, `aj_art_exim.py`, and
-  `TRANSFER-INSTRUCTIONS.txt`.
-
 ## How to back up manually (without tools)
 
 With the game closed, copy these two items somewhere safe:
-- `~/Library/Application Support/com.WildWorks.AnimalJam/` (only the
-  `ArtStudioPainting__v2_*` files are art drafts; there are also caches)
+- `~/Library/Application Support/com.WildWorks.AnimalJam/` (the
+  `ArtStudioPainting__v2_*` files are 2D art drafts; there are also caches)
 - `~/Library/Preferences/com.WildWorks.AnimalJam.plist` (holds Art Studio MD5
   checksums, `MasterblockSaveList`, MasterBlocks drafts, `MusicSequencerSaveList`,
   Music Sequencer track drafts, and `cryptoKey`)
 
-Do not rely on `~/Library/Application Support/WildWorks/Play Wild/Play Wild.zip`
-left over on the investigated machine — it is a truncated zip of the game app
-`build/` folder (only ~2.4 MB, no End-of-Central-Directory record), **not** art.
-
-Note: the launcher's `launcher.ini` contained `PurgeContent=1` on the investigated
-Mac, which wiped `build/` game binaries during an interrupted update on
-Sep 24. Local drafts live outside `build/` and survived `build/` being deleted
-(`/Applications/Play Wild.app` itself is only the installer/launcher), but keep
-independent backups anyway.
+Note: the launcher's `launcher.ini` can contain `PurgeContent=1`, which tells the
+launcher to delete `build/` game binaries during launcher updates. Local art and
+music drafts live outside `build/` (in the app-data folder and PlayerPrefs plist),
+and `/Applications/Play Wild.app` itself is only the installer/launcher — so local
+drafts are unaffected by `build/` being replaced, but keep independent backups anyway.
 
 ---
 
@@ -459,7 +443,7 @@ Identified from IL2CPP code (`CodeStage.AntiCheat.Storage.ObscuredPrefs`). On th
 machine device-locking was disabled (`lockToDevice` trailer byte `0x00`) and the
 shared `CryptoKey` was stored unencrypted (base64) in PlayerPrefs under the
 plaintext key `9978e9f39c218d674463dab9dc728bd6` (value is a base64 string encoding
-8 bytes, e.g. `J1cpA1AewrA=`). Let
+8 bytes). Let
 `ck_chars = Encoding.UTF8.GetChars(base64decode(cryptoKey_b64))` (7 `char`s for
 that key; can differ per key depending on UTF-8 sequences in the 8 random bytes).
 
@@ -499,7 +483,8 @@ Storage in PlayerPrefs (`ObscuredPrefs` strings — same codec as above, sharing
 - Draft entry plaintext key: `<ID>MusicSequencer_<saveName>` (e.g.
   `99054512MusicSequencer_11/18/2025 9:14:15 AM`).
 - `<ID>MusicSequencerSaveList`: comma-separated `<saveName>` values controlling
-  which tracks are listed in the in-game Load menu (9 draft keys on this Mac, 2
+  which tracks are listed in the in-game Load menu (9 draft keys on the
+  investigated machine, 2
   listed names). Unlike paintings, tracks have **no** `_CheckSum` prefs.
 
 **Outer compression (`TextCompressor.Compress` / `Decompress`, confirmed from
