@@ -419,9 +419,14 @@ python3 aj_art_exim.py site-export --site-repo ../pecangoose.art \
   --watermark --watermark-image ~/Downloads/watermark.png --watermark-logo logo.png
 ```
 
-Each run writes only `<site-repo>/art/archive/<source-name>/<account-id>/`
-(`paintings/`, `masterblocks/`, `watermark/`, `models3d/`), then runs the site's
-`gen_archive.py` and `gen_models.py` if present. The `watermark/` directory gets
+Each run writes watermarked PNGs under
+`<site-repo>/art/archive/<source-name>/<account-id>/` (`paintings/`,
+`masterblocks/`, `watermark/`, `models3d/`), plus saved-list Music Sequencer
+tracks (`in_save_list`) into the shared content-addressed folder
+`<site-repo>/art/tracks/tr-<hash>.{json,mid,png}` (slim remix JSON with step
+timing, MIDI pitches, gain, and resolved drum codes; original MIDI; watermarked
+piano-roll PNG — deduplicated globally by musical content hash). It then runs
+the site's `gen_archive.py`, `gen_models.py`, and `gen_tracks.py` if present. The `watermark/` directory gets
 an Apache `.htaccess` denying web access to the full-resolution assets. Each
 (source, account) folder is written independently — exports from different
 machines into clones of the same site never overwrite each other's files.

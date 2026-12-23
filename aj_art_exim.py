@@ -1450,7 +1450,78 @@ def export_masterblocks_3d(masterblocks, out_dir, source_name, account_id, water
     return count
 
 
-def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, watermark):
+def export_tracks_for_site(tracks, site_repo, watermark):
+    """Write saved-list Music Sequencer tracks for the site remixer.
+
+    Each track gets a content-addressed folder-free bundle under art/tracks/<id>.{json,mid,png}
+    where id = tr-<sha1[:12]> of its musical content. JSON holds slim per-layer notes
+    (step timing, MIDI pitch, gain, and resolved drum codes/GM notes for percussion),
+    plus original MIDI and a watermarked piano-roll PNG. Deterministic and idempotent.
+    """
+    tdir = os.path.join(site_repo, "art", "tracks")
+    written = set()
+    count = 0
+    for t in tracks or []:
+        if not t.get("in_save_list", True):
+            continue
+        obj = t.get("json_obj")
+        if obj is None:
+            obj = json.loads(t["json_bytes"].decode("utf-8"))
+        hobj = track_to_human_json(t["name"], True, obj)
+        bpm = int(hobj["bpm"])
+        layers = []
+        for hl in hobj["layers"]:
+            pid = int(hl["patch_def_id"])
+            is_perc = _is_percussion_inst(get_instrument_info(pid))
+            notes = []
+            for n in hl["notes"]:
+                item = {
+                    "midi": int(n["midi_note"]),
+                    "gain": round(float(n["gain"]), 3),
+                    "start": int(n["start_step"]),
+                    "dur": max(1, int(n["duration_steps"])),
+                }
+                if is_perc:
+                    item["drum"] = (n.get("keyzone_clip") or "x_BD").rsplit("_", 1)[-1]
+                    item["drumMidi"] = int(n.get("gm_drum_note", n["midi_note"]))
+                notes.append(item)
+            layers.append({
+                "instrument": hl["instrument_name"],
+                "gmProgram": hl.get("gm_program"),
+                "percussion": bool(is_perc),
+                "notes": notes,
+            })
+        max_step = max([int(hobj["song_length_steps"])] + [n["start"] + n["dur"] for l in layers for n in l["notes"]] + [16])
+        length_steps = max(16, max_step)
+        canon = {"bpm": bpm, "lengthSteps": length_steps, "layers": layers}
+        gh = hashlib.sha1(json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+        tid = f"tr-{gh}"
+        payload = {
+            "id": tid,
+            "title": hobj["display_title"] or t["name"],
+            "date": t["name"],
+            "bpm": bpm,
+            "lengthSteps": length_steps,
+            "layers": layers,
+        }
+        os.makedirs(tdir, exist_ok=True)
+        with open(os.path.join(tdir, f"{tid}.json"), "w", encoding="utf-8") as jf:
+            json.dump(payload, jf, indent=2, ensure_ascii=False)
+            jf.write("\n")
+        with open(os.path.join(tdir, f"{tid}.mid"), "wb") as mf:
+            mf.write(write_track_midi(obj))
+        png = render_track_pianoroll(obj)
+        png = apply_watermark(
+            png, watermark["image"], watermark["logo"],
+            watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
+        with open(os.path.join(tdir, f"{tid}.png"), "wb") as pf:
+            pf.write(png)
+        written.add(tid)
+        count += 1
+    return len(written)
+
+
+def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, watermark, tracks=None):
     """Export watermarked art and saved 3D models into a pecangoose.art-style site clone.
 
     Writes <site_repo>/art/archive/<source_name>/<account_id>/{paintings,
@@ -1465,8 +1536,9 @@ def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, w
     n_p, n_mb = export_watermarked_account(
         paintings, masterblocks, out_dir, watermark, block_web_access=True)
     n_3d = export_masterblocks_3d(masterblocks, out_dir, src, account, watermark)
+    n_tracks = export_tracks_for_site(tracks or [], site_repo, watermark)
     generated = {}
-    for script in ("gen_archive.py", "gen_models.py"):
+    for script in ("gen_archive.py", "gen_models.py", "gen_tracks.py"):
         gen = os.path.join(site_repo, script)
         if os.path.isfile(gen):
             import subprocess
@@ -1482,6 +1554,7 @@ def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, w
         "paintings": n_p,
         "masterblocks": n_mb,
         "models_3d": n_3d,
+        "tracks": n_tracks,
         "generated": generated,
     }
 
@@ -4093,17 +4166,17 @@ def main():
         if not os.path.isdir(args.site_repo):
             ap.error(f"site repo not found: {args.site_repo}")
         if args.bundle:
-            manifest, paintings, masterblocks, _ = read_bundle(args.bundle)
+            manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)
         else:
             src_strings = read_mac_plist_strings(args.plist)
             sid = args.source_id or detect_source_id(args.data_dir, src_strings)
-            manifest, paintings, masterblocks, _ = collect_source_export(args.data_dir, src_strings, sid)
+            manifest, paintings, masterblocks, tracks = collect_source_export(args.data_dir, src_strings, sid)
         source_name = resolve_source_name(args.source_name)
         watermark = _build_watermark_cfg(args, ap)
         if watermark is None:
             ap.error("site-export requires --watermark (with --watermark-image and --watermark-logo)")
         print(json.dumps(cmd_site_export(
-            args.site_repo, manifest, paintings, masterblocks, source_name, watermark,
+            args.site_repo, manifest, paintings, masterblocks, source_name, watermark, tracks=tracks,
         ), indent=2))
 
     elif args.cmd == "import":
