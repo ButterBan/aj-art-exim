@@ -3135,12 +3135,152 @@ button:hover { background: #eef4ff; }
 '''
 
 
+# ---- Watermark support -------------------------------------------------
+
+# 5x7 pixel font (bit 4 = leftmost column); covers "pecangoose.art".
+_WM_FONT = {
+    "p": (0x00, 0x00, 0x1E, 0x11, 0x11, 0x1E, 0x10),
+    "e": (0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E),
+    "c": (0x00, 0x00, 0x0E, 0x11, 0x10, 0x11, 0x0E),
+    "a": (0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F),
+    "n": (0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11),
+    "g": (0x00, 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x0E),
+    "o": (0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E),
+    "s": (0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E),
+    "r": (0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10),
+    "t": (0x00, 0x04, 0x1F, 0x04, 0x04, 0x05, 0x02),
+    ".": (0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C),
+}
+
+
+def _scale_rgba(rgba, w, h, nw, nh):
+    """Nearest-neighbor resize of a raw RGBA buffer (bytes-like)."""
+    out = bytearray(nw * nh * 4)
+    for y in range(nh):
+        sy = min(h - 1, y * h // nh)
+        srow = sy * w * 4
+        drow = y * nw * 4
+        for x in range(nw):
+            sx = min(w - 1, x * w // nw)
+            out[drow + x * 4:drow + x * 4 + 4] = rgba[srow + sx * 4:srow + sx * 4 + 4]
+    return out
+
+
+def _blend_rgba(dst, dw, dh, src, sw, sh, ox, oy, opacity):
+    """Alpha-blend src over dst (both raw RGBA buffers), scaled by opacity 0..1."""
+    if opacity <= 0:
+        return
+    for y in range(sh):
+        dy = oy + y
+        if dy < 0 or dy >= dh:
+            continue
+        srow = y * sw * 4
+        drow = dy * dw * 4
+        for x in range(sw):
+            dx = ox + x
+            if dx < 0 or dx >= dw:
+                continue
+            si = srow + x * 4
+            di = drow + dx * 4
+            a = int(src[si + 3] * opacity)
+            if not a:
+                continue
+            inv = 255 - a
+            dst[di] = (src[si] * a + dst[di] * inv + 127) // 255
+            dst[di + 1] = (src[si + 1] * a + dst[di + 1] * inv + 127) // 255
+            dst[di + 2] = (src[si + 2] * a + dst[di + 2] * inv + 127) // 255
+            dst[di + 3] = min(255, a + (dst[di + 3] * inv + 127) // 255)
+
+
+def _render_wm_text(text, scale, opacity):
+    """Render text with the built-in 5x7 font into a transparent RGBA buffer.
+
+    White fill with a dark outline for legibility on any background.
+    Returns (width, height, rgba_bytearray).
+    """
+    w = (len(text) * 6 - 1) * scale
+    h = 7 * scale
+    buf = bytearray(w * h * 4)
+    a = int(255 * opacity)
+    o = max(1, scale // 4)
+
+    def fill_rect(px, py, size, rgba):
+        for yy in range(max(0, py), min(h, py + size)):
+            row = yy * w * 4
+            for xx in range(max(0, px), min(w, px + size)):
+                i = row + xx * 4
+                buf[i:i + 4] = bytes(rgba)
+
+    x = 0
+    for ch in text:
+        glyph = _WM_FONT.get(ch, (0,) * 7)
+        for r, bits in enumerate(glyph):
+            for c in range(5):
+                if bits & (0x10 >> c):
+                    px, py = x + c * scale, r * scale
+                    fill_rect(px - o, py - o, scale + 2 * o, (26, 26, 30, a))
+                    fill_rect(px, py, scale, (255, 255, 255, a))
+        x += 6 * scale
+    return w, h, buf
+
+
+def apply_watermark(png_bytes, wm_png_bytes, logo_png_bytes, text="pecangoose.art", opacity=0.5):
+    """Overlay the watermark block on a PNG image, centered.
+
+    Block layout: the wm image (e.g. watermark.png) on top, and below it the
+    logo on the left of the site-name text. Everything is composited at the
+    given opacity (0..1), multiplying each layer's own alpha.
+    """
+    W, H, base0 = read_png_rgba(png_bytes)
+    base = bytearray(base0)
+    wm_w, wm_h, wm = read_png_rgba(wm_png_bytes)
+    lg_w, lg_h, logo = read_png_rgba(logo_png_bytes)
+
+    # Top image: at most half the canvas width and 45% of its height.
+    s = min(W * 0.5 / wm_w, H * 0.45 / wm_h)
+    wm_nw = max(1, int(wm_w * s))
+    wm_nh = max(1, int(wm_h * s))
+    wm_small = _scale_rgba(wm, wm_w, wm_h, wm_nw, wm_nh)
+
+    # Site-name row: text ~75% of the top image width; logo height = text height.
+    # Shrink the text if logo + gap + text would exceed the top image width.
+    units = len(text) * 6 - 1
+    tscale = max(1, int(wm_nw * 0.75 / units))
+    lg_ratio = lg_w / lg_h
+    row_w = 0
+    for _ in range(4):
+        t_w, t_h, t_buf = _render_wm_text(text, tscale, opacity)
+        lg_nh = t_h
+        lg_nw = max(1, int(lg_nh * lg_ratio))
+        row_w = lg_nw + tscale * 2 + t_w
+        if row_w <= wm_nw or tscale == 1:
+            break
+        tscale = max(1, int(tscale * wm_nw / row_w))
+    logo_small = _scale_rgba(logo, lg_w, lg_h, lg_nw, lg_nh)
+
+    gap = tscale * 2
+    row_h = max(t_h, lg_nh)
+    block_w = max(wm_nw, row_w)
+    block_h = wm_nh + gap + row_h
+
+    bx = (W - block_w) // 2
+    by = (H - block_h) // 2
+    _blend_rgba(base, W, H, wm_small, wm_nw, wm_nh, bx + (block_w - wm_nw) // 2, by, opacity)
+    row_x = bx + (block_w - row_w) // 2
+    row_y = by + wm_nh + gap
+    _blend_rgba(base, W, H, logo_small, lg_nw, lg_nh, row_x, row_y + (row_h - lg_nh) // 2, opacity)
+    _blend_rgba(base, W, H, t_buf, t_w, t_h, row_x + lg_nw + gap, row_y + (row_h - t_h) // 2, opacity)
+    return write_png_rgba(W, H, bytes(base))
+
+
 def _safe_filename(s):
     cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", str(s)).strip().rstrip(".")
     return cleaned[:120] or "draft"
 
 
-def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, include_audio=True, mb_formats=None):
+def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, include_audio=True, mb_formats=None,
+                       watermark=None):
+    """watermark: None or dict with keys image/logo (PNG bytes), text, opacity."""
     tracks = tracks if tracks is not None else []
     os.makedirs(out_dir, exist_ok=True)
     paintings_root = os.path.join(out_dir, "paintings")
@@ -3168,6 +3308,10 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         with zipfile.ZipFile(io.BytesIO(p["data"])) as z:
             bottom_to_top = sorted(z.namelist(), reverse=True)
             flat_png = composite_layers([z.read(n) for n in bottom_to_top])
+            if watermark:
+                flat_png = apply_watermark(
+                    flat_png, watermark["image"], watermark["logo"],
+                    watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
             ldir_rel = f"paintings/layers/slot-{slot:02d}"
             ldir_abs = os.path.join(out_dir, ldir_rel)
             os.makedirs(ldir_abs, exist_ok=True)
@@ -3209,6 +3353,10 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         with open(os.path.join(out_dir, json_rel), "w", encoding="utf-8") as jf:
             jf.write(pretty)
         preview = render_masterblocks_preview(obj)
+        if watermark:
+            preview = apply_watermark(
+                preview, watermark["image"], watermark["logo"],
+                watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
         with open(os.path.join(out_dir, png_rel), "wb") as pf:
             pf.write(preview)
 
@@ -3472,6 +3620,7 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         "masterblocks_viewer_html": os.path.join(out_dir, viewer_html_rel) if viewer_html_rel else None,
         "tracks_exported": len(rel_tracks),
         "index_html": os.path.join(out_dir, "index.html"),
+        "watermarked_pngs": (len(rel_paintings) + len(rel_mb)) if watermark else 0,
     }
 
 
@@ -3509,6 +3658,15 @@ def main():
     hp.add_argument("--mb-formats", default=None,
                     help="comma-separated MasterBlocks 3D/D3 outputs (default: all of " +
                          ", ".join(DEFAULT_MB_FORMAT_CHOICES) + "; pass 'none' for original JSON+PNG only)")
+    hp.add_argument("--watermark", action="store_true",
+                    help="overlay the pecangoose.art watermark on flattened painting PNGs and MasterBlocks preview PNGs")
+    hp.add_argument("--watermark-image", default=None,
+                    help="required with --watermark: top watermark image (PNG with alpha), above the logo/text row")
+    hp.add_argument("--watermark-logo", default=None,
+                    help="required with --watermark: logo image (PNG with alpha) left of the site-name text")
+    hp.add_argument("--watermark-text", default="pecangoose.art")
+    hp.add_argument("--watermark-opacity", type=float, default=0.5,
+                    help="opacity for the whole watermark block, 0..1 (default: 0.5)")
 
     up = sub.add_parser("export-users", help="export every macOS user's local drafts into separate per-user folders")
     up.add_argument("--out", required=True, help="output directory; one sanitized subfolder per macOS user")
@@ -3620,8 +3778,31 @@ def main():
                 bad = set(mb_formats_arg) - set(DEFAULT_MB_FORMAT_CHOICES)
                 if bad:
                     ap.error(f"unknown --mb-formats values: {sorted(bad)}; choices are {list(DEFAULT_MB_FORMAT_CHOICES)} or 'none'")
+        watermark_cfg = None
+        if args.watermark:
+            if not 0 < args.watermark_opacity <= 1:
+                ap.error("--watermark-opacity must be in (0, 1]")
+            if not args.watermark_image:
+                ap.error("--watermark requires --watermark-image <png path>")
+            if not args.watermark_logo:
+                ap.error("--watermark requires --watermark-logo <png path>")
+            if not os.path.isfile(args.watermark_image):
+                ap.error(f"watermark image not found: {args.watermark_image}")
+            if not os.path.isfile(args.watermark_logo):
+                ap.error(f"watermark logo not found: {args.watermark_logo}")
+            with open(args.watermark_image, "rb") as f:
+                wm_img_bytes = f.read()
+            with open(args.watermark_logo, "rb") as f:
+                wm_logo_bytes = f.read()
+            watermark_cfg = {
+                "image": wm_img_bytes,
+                "logo": wm_logo_bytes,
+                "text": args.watermark_text,
+                "opacity": args.watermark_opacity,
+            }
         summary = write_human_export(args.out, manifest, paintings, masterblocks, tracks,
-                                     include_audio=not args.no_audio, mb_formats=mb_formats_arg)
+                                     include_audio=not args.no_audio, mb_formats=mb_formats_arg,
+                                     watermark=watermark_cfg)
         print(json.dumps(summary, indent=2))
 
     elif args.cmd == "import":

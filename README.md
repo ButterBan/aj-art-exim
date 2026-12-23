@@ -378,6 +378,28 @@ pass `none` for just the original AJ JSON + isometric PNG). Standard library onl
 decoding takes roughly 75–110 seconds for 17 multi-layer paintings, plus ~11–18
 seconds to render 9 tracks with audio (~11 MB of art plus ~20 MB of tracks).
 
+**Watermarking** (`--watermark`): overlays a watermark block, centered, on
+every flattened painting PNG and MasterBlocks preview PNG (layer images,
+thumbnails, and the canonical export bundle are never modified). The block is
+the watermark image on top, with the logo left of the site-name text below it;
+the whole block is alpha-blended at `--watermark-opacity` (default `0.5`,
+multiplying each layer's own alpha — the site text is rendered with a built-in
+5×7 pixel font, white with a dark outline). Both images are caller-supplied;
+**no watermark assets ship with this project**:
+
+```sh
+python3 aj_art_exim.py human-export --bundle ajpw-art-export.zip --out ./human-archive \
+  --watermark \
+  --watermark-image ~/Downloads/watermark.png \
+  --watermark-logo /path/to/logo.png \
+  --watermark-text example.com \
+  --watermark-opacity 0.5
+```
+
+`--watermark-image` and `--watermark-logo` are required when `--watermark` is
+used; both should be PNGs with alpha. `--watermark-text` defaults to
+`pecangoose.art`.
+
 Output layout:
 - `index.html` — open in any browser for an offline gallery of all paintings,
   3D MasterBlocks previews, and music tracks with instrument names on each
