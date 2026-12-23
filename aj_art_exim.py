@@ -1277,6 +1277,73 @@ def sanitize_folder_name(name, max_len=64):
     return s
 
 
+def export_watermarked_account(paintings, masterblocks, out_dir, watermark):
+    """Write watermarked painting PNGs and MasterBlocks previews to out_dir.
+
+    paintings/masterblocks: the collect_source_export()/read_bundle() structures.
+    watermark: dict with image/logo (bytes), text, opacity, and optionally
+    image_path/logo_path (recorded in the saved watermark assets).
+    Returns (paintings_written, masterblocks_written).
+    """
+    pdir = os.path.join(out_dir, "paintings")
+    mdir = os.path.join(out_dir, "masterblocks")
+    os.makedirs(pdir, exist_ok=True)
+    os.makedirs(mdir, exist_ok=True)
+    for p in sorted(paintings, key=lambda x: int(x["slot"])):
+        slot = int(p["slot"])
+        with zipfile.ZipFile(io.BytesIO(p["data"])) as z:
+            names = sorted(z.namelist(), reverse=True)
+            flat = composite_layers([z.read(n) for n in names])
+        flat = apply_watermark(
+            flat, watermark["image"], watermark["logo"],
+            watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
+        with open(os.path.join(pdir, f"slot-{slot:02d}.png"), "wb") as f:
+            f.write(flat)
+    for i, mb in enumerate(masterblocks):
+        obj = json.loads(mb["json_bytes"].decode("utf-8"))
+        name = _safe_filename(mb["name"])
+        png = render_masterblocks_preview(obj)
+        png = apply_watermark(
+            png, watermark["image"], watermark["logo"],
+            watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
+        with open(os.path.join(mdir, f"{i:03d}-{name}.png"), "wb") as f:
+            f.write(png)
+    _write_watermark_assets(out_dir, watermark)
+    return len(paintings), len(masterblocks)
+
+
+def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, watermark):
+    """Export watermarked art into a pecangoose.art-style site clone.
+
+    Writes <site_repo>/art/archive/<source_name>/<account_id>/{paintings,
+    masterblocks,watermark}/ and regenerates the site's archive.html via its
+    gen_archive.py when present. Each (source, account) folder is written
+    independently, so exports from different machines never touch each
+ other's files.
+    """
+    src = sanitize_folder_name(source_name)
+    account = sanitize_folder_name(str(manifest["source_id"]))
+    out_dir = os.path.join(site_repo, "art", "archive", src, account)
+    n_p, n_mb = export_watermarked_account(paintings, masterblocks, out_dir, watermark)
+    archive_html = None
+    gen = os.path.join(site_repo, "gen_archive.py")
+    if os.path.isfile(gen):
+        import subprocess
+        proc = subprocess.run([sys.executable, gen], cwd=site_repo, capture_output=True, text=True)
+        archive_html = proc.stdout.strip() or None
+        if proc.returncode != 0:
+            raise RuntimeError(f"gen_archive.py failed: {proc.stderr.strip()}")
+    return {
+        "site_repo": site_repo,
+        "source": src,
+        "account": account,
+        "folder": os.path.relpath(out_dir, site_repo),
+        "paintings": n_p,
+        "masterblocks": n_mb,
+        "archive_html": archive_html,
+    }
+
+
 def cmd_export_users(out_dir, include_tracks=True):
     """Export every macOS user's local AJ drafts into separate per-user folders.
 
@@ -3224,6 +3291,45 @@ def _render_wm_text(text, scale, opacity):
     return w, h, buf
 
 
+def _write_watermark_assets(out_dir, watermark):
+    """Store the watermark assets and a descriptor inside an export.
+
+    Copies the exact image/logo bytes used (under their original file names)
+    plus watermark.json (text, opacity, source paths, sha256, timestamp), so a
+    later change to the watermark files on disk can't retroactively alter what
+    was applied to this export.
+    """
+    wm_dir = os.path.join(out_dir, "watermark")
+    os.makedirs(wm_dir, exist_ok=True)
+    img_name = os.path.basename(watermark.get("image_path") or "watermark.png")
+    logo_name = os.path.basename(watermark.get("logo_path") or "logo.png")
+    with open(os.path.join(wm_dir, img_name), "wb") as f:
+        f.write(watermark["image"])
+    with open(os.path.join(wm_dir, logo_name), "wb") as f:
+        f.write(watermark["logo"])
+    descriptor = {
+        "format": "aj-watermark/1",
+        "text": watermark.get("text", "pecangoose.art"),
+        "opacity": watermark.get("opacity", 0.5),
+        "applied_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "files": {
+            "image": {
+                "file": img_name,
+                "source_path": watermark.get("image_path"),
+                "sha256": hashlib.sha256(watermark["image"]).hexdigest(),
+            },
+            "logo": {
+                "file": logo_name,
+                "source_path": watermark.get("logo_path"),
+                "sha256": hashlib.sha256(watermark["logo"]).hexdigest(),
+            },
+        },
+    }
+    with open(os.path.join(wm_dir, "watermark.json"), "w", encoding="utf-8") as f:
+        json.dump(descriptor, f, indent=2, ensure_ascii=False)
+    return f"watermark/{img_name}", f"watermark/{logo_name}"
+
+
 def apply_watermark(png_bytes, wm_png_bytes, logo_png_bytes, text="pecangoose.art", opacity=0.5):
     """Overlay the watermark block on a PNG image, centered.
 
@@ -3621,6 +3727,34 @@ def write_human_export(out_dir, manifest, paintings, masterblocks, tracks=None, 
         "tracks_exported": len(rel_tracks),
         "index_html": os.path.join(out_dir, "index.html"),
         "watermarked_pngs": (len(rel_paintings) + len(rel_mb)) if watermark else 0,
+        "watermark_files": _write_watermark_assets(out_dir, watermark) if watermark else None,
+    }
+
+
+def _build_watermark_cfg(args, ap):
+    if not args.watermark:
+        return None
+    if not 0 < args.watermark_opacity <= 1:
+        ap.error("--watermark-opacity must be in (0, 1]")
+    if not args.watermark_image:
+        ap.error("--watermark requires --watermark-image <png path>")
+    if not args.watermark_logo:
+        ap.error("--watermark requires --watermark-logo <png path>")
+    if not os.path.isfile(args.watermark_image):
+        ap.error(f"watermark image not found: {args.watermark_image}")
+    if not os.path.isfile(args.watermark_logo):
+        ap.error(f"watermark logo not found: {args.watermark_logo}")
+    with open(args.watermark_image, "rb") as f:
+        wm_img_bytes = f.read()
+    with open(args.watermark_logo, "rb") as f:
+        wm_logo_bytes = f.read()
+    return {
+        "image": wm_img_bytes,
+        "logo": wm_logo_bytes,
+        "text": args.watermark_text,
+        "opacity": args.watermark_opacity,
+        "image_path": os.path.abspath(args.watermark_image),
+        "logo_path": os.path.abspath(args.watermark_logo),
     }
 
 
@@ -3671,6 +3805,24 @@ def main():
     up = sub.add_parser("export-users", help="export every macOS user's local drafts into separate per-user folders")
     up.add_argument("--out", required=True, help="output directory; one sanitized subfolder per macOS user")
     up.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks from the bundles")
+
+    sp = sub.add_parser("site-export",
+                        help="export watermarked painting/masterblocks PNGs into a pecangoose.art-style site clone")
+    sp.add_argument("--site-repo", required=True, help="path to the site repository clone")
+    sp.add_argument("--bundle", default=None, help="existing export bundle (.zip or folder); omit to read local macOS saves")
+    sp.add_argument("--data-dir", default=default_data_dir())
+    sp.add_argument("--plist", default=default_mac_plist())
+    sp.add_argument("--source-id", default=None)
+    sp.add_argument("--source-name", default=None,
+                    help="machine/user label for the archive namespace (default: current macOS username)")
+    sp.add_argument("--watermark", action="store_true", help="watermark the PNGs (requires --watermark-image/--watermark-logo)")
+    sp.add_argument("--watermark-image", default=None,
+                    help="required with --watermark: top watermark image (PNG with alpha)")
+    sp.add_argument("--watermark-logo", default=None,
+                    help="required with --watermark: logo image (PNG with alpha) left of the site-name text")
+    sp.add_argument("--watermark-text", default="pecangoose.art")
+    sp.add_argument("--watermark-opacity", type=float, default=0.5,
+                    help="opacity for the whole watermark block, 0..1 (default: 0.5)")
 
     ip = sub.add_parser("import", help="import an export bundle into Windows Play Wild")
     ip.add_argument("bundle")
@@ -3778,32 +3930,29 @@ def main():
                 bad = set(mb_formats_arg) - set(DEFAULT_MB_FORMAT_CHOICES)
                 if bad:
                     ap.error(f"unknown --mb-formats values: {sorted(bad)}; choices are {list(DEFAULT_MB_FORMAT_CHOICES)} or 'none'")
-        watermark_cfg = None
-        if args.watermark:
-            if not 0 < args.watermark_opacity <= 1:
-                ap.error("--watermark-opacity must be in (0, 1]")
-            if not args.watermark_image:
-                ap.error("--watermark requires --watermark-image <png path>")
-            if not args.watermark_logo:
-                ap.error("--watermark requires --watermark-logo <png path>")
-            if not os.path.isfile(args.watermark_image):
-                ap.error(f"watermark image not found: {args.watermark_image}")
-            if not os.path.isfile(args.watermark_logo):
-                ap.error(f"watermark logo not found: {args.watermark_logo}")
-            with open(args.watermark_image, "rb") as f:
-                wm_img_bytes = f.read()
-            with open(args.watermark_logo, "rb") as f:
-                wm_logo_bytes = f.read()
-            watermark_cfg = {
-                "image": wm_img_bytes,
-                "logo": wm_logo_bytes,
-                "text": args.watermark_text,
-                "opacity": args.watermark_opacity,
-            }
+        watermark_cfg = _build_watermark_cfg(args, ap)
         summary = write_human_export(args.out, manifest, paintings, masterblocks, tracks,
                                      include_audio=not args.no_audio, mb_formats=mb_formats_arg,
                                      watermark=watermark_cfg)
         print(json.dumps(summary, indent=2))
+
+    elif args.cmd == "site-export":
+        if not os.path.isdir(args.site_repo):
+            ap.error(f"site repo not found: {args.site_repo}")
+        if args.bundle:
+            manifest, paintings, masterblocks, _ = read_bundle(args.bundle)
+        else:
+            src_strings = read_mac_plist_strings(args.plist)
+            sid = args.source_id or detect_source_id(args.data_dir, src_strings)
+            manifest, paintings, masterblocks, _ = collect_source_export(args.data_dir, src_strings, sid)
+        import getpass
+        source_name = args.source_name or getpass.getuser()
+        watermark = _build_watermark_cfg(args, ap)
+        if watermark is None:
+            ap.error("site-export requires --watermark (with --watermark-image and --watermark-logo)")
+        print(json.dumps(cmd_site_export(
+            args.site_repo, manifest, paintings, masterblocks, source_name, watermark,
+        ), indent=2))
 
     elif args.cmd == "import":
         manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)

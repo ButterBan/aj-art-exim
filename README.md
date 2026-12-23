@@ -42,7 +42,8 @@ if Animal Jam disappears.
 
 - `aj_art_exim.py` — Python 3 CLI using **only the standard library** (no pip
   packages needed). Runs on macOS and Windows. Subcommands:
-  `export`, `export-users`, `verify`, `flatten`, `human-export`, `import`.
+  `export`, `export-users`, `site-export`, `verify`, `flatten`,
+  `human-export`, `import`.
   `export-users` scans `~/Library` and `/Users/*/Library` for Animal Jam data
   and writes one `<out>/<sanitized macOS username>/<AJ account id>/` bundle per
   macOS user and AJ account (users whose data is unreadable from the current
@@ -398,7 +399,31 @@ python3 aj_art_exim.py human-export --bundle ajpw-art-export.zip --out ./human-a
 
 `--watermark-image` and `--watermark-logo` are required when `--watermark` is
 used; both should be PNGs with alpha. `--watermark-text` defaults to
-`pecangoose.art`.
+`pecangoose.art`. The exact image and logo bytes used are copied into the
+export under `watermark/` (original file names) together with
+`watermark.json` (text, opacity, source paths, sha256, timestamp), so a
+watermark file changed on disk later never retroactively alters what an old
+export was marked with.
+
+### `site-export` (watermarked art straight into a site clone)
+
+For sites like pecangoose.art that display the exports, `site-export` writes
+watermarked painting PNGs and MasterBlocks previews directly into a site
+repository and regenerates its gallery:
+
+```sh
+python3 aj_art_exim.py site-export --site-repo ../pecangoose.art \
+  --bundle ajpw-backups/eleanor/99054512 \
+  --watermark --watermark-image ~/Downloads/watermark.png --watermark-logo logo.png
+```
+
+Each run writes only `<site-repo>/art/archive/<source-name>/<account-id>/`
+(`paintings/`, `masterblocks/`, `watermark/`), then runs the site's
+`gen_archive.py` if present. `--source-name` (default: the current macOS
+username, sanitized) namespaces the export per machine, and each
+(source, account) folder is written independently — exports from different
+machines into clones of the same site never overwrite each other's files.
+Without `--bundle` it reads local macOS saves like `export`.
 
 Output layout:
 - `index.html` — open in any browser for an offline gallery of all paintings,
