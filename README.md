@@ -426,19 +426,33 @@ tracks (`in_save_list`) into the shared content-addressed folder
 `<site-repo>/art/tracks/tr-<hash>.{json,mid,png}` (slim remix JSON with step
 timing, MIDI pitches, gain, and resolved drum codes; original MIDI; watermarked
 piano-roll PNG — deduplicated globally by musical content hash). It then runs
-the site's `gen_archive.py`, `gen_models.py`, and `gen_tracks.py` if present. The `watermark/` directory gets
+the site's `gen_archive.py`, `gen_models.py`, `gen_tracks.py`,
+`gen_sculpture_groups.py` (rebuilds the unified `/admin` sculpture pair map
+`admin/sculpture-groups.json`), and `publish_state.py` (`sync` default) if
+present — the last step removes any
+re-exported files matching the site's git-tracked `deleted` tombstones (assets
+permanently deleted from the site's `/admin`) and refreshes `pub/` symlinks and
+`published.js`. The `watermark/` directory gets
 an Apache `.htaccess` denying web access to the full-resolution assets. Each
 (source, account) folder is written independently — exports from different
 machines into clones of the same site never overwrite each other's files.
 Without `--bundle` it reads local macOS saves like `export`.
 
-`paintings/` and `masterblocks/` get watermarked PNGs of everything exported
-(also listed on the site's `archive.html`). `models3d/<hash16>/` gets full 3D
+`paintings/` and `masterblocks/` get watermarked PNGs (listed on the site's
+`archive.html`), deduplicated by rendered PNG content within each account folder
+so two slots/dates with identical output produce one image. Any stale `*.png`
+files in those two folders from an earlier run (for example after save-list
+indices shifted) are deleted on re-export; only that machine's own
+`<source-name>/<account-id>/` folder is touched. `models3d/<hash16>/` gets full 3D
 model packages (`.glb`, `.obj`+`.mtl`, `.stl`, `.3mf`, `.usdz`, watermarked
 `preview.png`, and `model.json` voxel data) for saved-list (`in_save_list`)
-MasterBlocks models only. `gen_models.py` merges those into `3d-data.js` by
-appending models whose geometry isn't already in the viewer, keeping existing
-model indices and `?d=N` links unchanged.
+MasterBlocks models only. Unreferenced `models3d/<hash16>` folders are kept on
+disk because existing `3d-data.js` links may still point at them; the site's
+`gen_models.py` decides what enters `3d-data.js` — appending only models that
+match neither an existing entry's canonical (order-independent) voxel hash nor
+its trivial near-copy rule (≤5% block-count difference, ≥95% shared positions of
+the larger model, ≥98% identical colors on shared positions). Existing model
+indices, IDs, and `?d=N` links stay unchanged on subsequent exports.
 
 **The source name is required and never your real username.** It resolves
 from `--source-name`, then from the gitignored per-clone `local.yaml`:

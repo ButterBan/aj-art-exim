@@ -1348,12 +1348,17 @@ def export_watermarked_account(paintings, masterblocks, out_dir, watermark, bloc
     image_path/logo_path (recorded in the saved watermark assets).
     block_web_access: write an Apache .htaccess denying HTTP access to the
     saved watermark assets (intended for exports published on a web server).
-    Returns (paintings_written, masterblocks_written).
+    Identical rendered images within one account folder are written only once,
+    and stale PNGs left over from earlier exports are removed so re-indexed
+    save lists never leave duplicate previews behind. Returns unique
+    (paintings_written, masterblocks_written).
     """
     pdir = os.path.join(out_dir, "paintings")
     mdir = os.path.join(out_dir, "masterblocks")
     os.makedirs(pdir, exist_ok=True)
     os.makedirs(mdir, exist_ok=True)
+    seen_p_hashes = set()
+    expected_p_names = set()
     for p in sorted(paintings, key=lambda x: int(x["slot"])):
         slot = int(p["slot"])
         with zipfile.ZipFile(io.BytesIO(p["data"])) as z:
@@ -1362,8 +1367,20 @@ def export_watermarked_account(paintings, masterblocks, out_dir, watermark, bloc
         flat = apply_watermark(
             flat, watermark["image"], watermark["logo"],
             watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
-        with open(os.path.join(pdir, f"slot-{slot:02d}.png"), "wb") as f:
+        fh = hashlib.sha1(flat).hexdigest()
+        if fh in seen_p_hashes:
+            continue
+        seen_p_hashes.add(fh)
+        fname = f"slot-{slot:02d}.png"
+        with open(os.path.join(pdir, fname), "wb") as f:
             f.write(flat)
+        expected_p_names.add(fname)
+    for fn in os.listdir(pdir):
+        if fn.endswith(".png") and fn not in expected_p_names:
+            os.unlink(os.path.join(pdir, fn))
+
+    seen_mb_hashes = set()
+    expected_mb_names = set()
     for i, mb in enumerate(masterblocks):
         obj = json.loads(mb["json_bytes"].decode("utf-8"))
         name = _safe_filename(mb["name"])
@@ -1371,10 +1388,19 @@ def export_watermarked_account(paintings, masterblocks, out_dir, watermark, bloc
         png = apply_watermark(
             png, watermark["image"], watermark["logo"],
             watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
-        with open(os.path.join(mdir, f"{i:03d}-{name}.png"), "wb") as f:
+        fh = hashlib.sha1(png).hexdigest()
+        if fh in seen_mb_hashes:
+            continue
+        seen_mb_hashes.add(fh)
+        fname = f"{i:03d}-{name}.png"
+        with open(os.path.join(mdir, fname), "wb") as f:
             f.write(png)
+        expected_mb_names.add(fname)
+    for fn in os.listdir(mdir):
+        if fn.endswith(".png") and fn not in expected_mb_names:
+            os.unlink(os.path.join(mdir, fn))
     _write_watermark_assets(out_dir, watermark, block_web_access=block_web_access)
-    return len(paintings), len(masterblocks)
+    return len(expected_p_names), len(expected_mb_names)
 
 
 def mb_geometry_hash(p, c):
@@ -1388,6 +1414,9 @@ def export_masterblocks_3d(masterblocks, out_dir, source_name, account_id, water
     Each folder is content-addressed by voxel geometry, so re-running site-export
     is idempotent and models shared across accounts are deduplicated per account.
     Unlisted drafts are skipped (their 2D previews still go to masterblocks/).
+    Unreferenced hash folders are kept on disk because existing 3d-data.js
+    entries may still link to them; the site's gen_models.py deduplicates what
+    actually enters 3d-data.js.
     """
     m3d_root = os.path.join(out_dir, "models3d")
     count = 0
@@ -1538,7 +1567,7 @@ def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, w
     n_3d = export_masterblocks_3d(masterblocks, out_dir, src, account, watermark)
     n_tracks = export_tracks_for_site(tracks or [], site_repo, watermark)
     generated = {}
-    for script in ("gen_archive.py", "gen_models.py", "gen_tracks.py"):
+    for script in ("gen_archive.py", "gen_models.py", "gen_tracks.py", "gen_sculpture_groups.py", "publish_state.py"):
         gen = os.path.join(site_repo, script)
         if os.path.isfile(gen):
             import subprocess
