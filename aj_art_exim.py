@@ -1377,28 +1377,103 @@ def export_watermarked_account(paintings, masterblocks, out_dir, watermark, bloc
     return len(paintings), len(masterblocks)
 
 
+def mb_geometry_hash(p, c):
+    raw = b"".join(int(v).to_bytes(4, "little", signed=True) for v in p) + bytes(c)
+    return hashlib.sha1(raw).hexdigest()
+
+
+def export_masterblocks_3d(masterblocks, out_dir, source_name, account_id, watermark):
+    """Write saved-list (in_save_list) MasterBlocks 3D packages under models3d/<hash16>/.
+
+    Each folder is content-addressed by voxel geometry, so re-running site-export
+    is idempotent and models shared across accounts are deduplicated per account.
+    Unlisted drafts are skipped (their 2D previews still go to masterblocks/).
+    """
+    m3d_root = os.path.join(out_dir, "models3d")
+    count = 0
+    seen = set()
+    for i, mb in enumerate(masterblocks):
+        if not mb.get("in_save_list"):
+            continue
+        obj = json.loads(mb["json_bytes"].decode("utf-8"))
+        pos = obj.get("positions") or []
+        cols = obj.get("colors") or []
+        p = [int(pt[k]) for pt in pos for k in ("x", "y", "z")]
+        c = []
+        for j in range(len(pos)):
+            col = cols[j] if j < len(cols) else {"r": 200, "g": 200, "b": 200}
+            c.extend(int(col[k]) for k in ("r", "g", "b"))
+        gh = mb_geometry_hash(p, c)
+        if gh in seen:
+            continue
+        seen.add(gh)
+        code = gh[:16]
+        ddir = os.path.join(m3d_root, code)
+        os.makedirs(ddir, exist_ok=True)
+
+        mesh = masterblocks_mesh(obj)
+        with open(os.path.join(ddir, "model.glb"), "wb") as f:
+            f.write(render_mb_glb(obj, mesh))
+        obj_text, mtl_text = render_mb_obj(obj, "model", mesh)
+        obj_text = re.sub(r"mtllib .*", "mtllib model.mtl", obj_text, count=1)
+        with open(os.path.join(ddir, "model.obj"), "w", encoding="utf-8") as f:
+            f.write(obj_text)
+        with open(os.path.join(ddir, "model.mtl"), "w", encoding="utf-8") as f:
+            f.write(mtl_text)
+        with open(os.path.join(ddir, "model.stl"), "wb") as f:
+            f.write(render_mb_stl(obj, mesh))
+        with open(os.path.join(ddir, "model.3mf"), "wb") as f:
+            f.write(render_mb_3mf(obj, mesh))
+        with open(os.path.join(ddir, "model.usdz"), "wb") as f:
+            f.write(render_mb_usdz(obj, mesh))
+
+        preview = render_masterblocks_preview(obj)
+        preview = apply_watermark(
+            preview, watermark["image"], watermark["logo"],
+            watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
+        with open(os.path.join(ddir, "preview.png"), "wb") as f:
+            f.write(preview)
+
+        meta = {
+            "hash": gh,
+            "name": mb["name"],
+            "blockCount": len(pos),
+            "source": source_name,
+            "account": account_id,
+            "p": p,
+            "c": c,
+        }
+        with open(os.path.join(ddir, "model.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, separators=(",", ":"), ensure_ascii=False)
+            f.write("\n")
+        count += 1
+    return count
+
+
 def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, watermark):
-    """Export watermarked art into a pecangoose.art-style site clone.
+    """Export watermarked art and saved 3D models into a pecangoose.art-style site clone.
 
     Writes <site_repo>/art/archive/<source_name>/<account_id>/{paintings,
-    masterblocks,watermark}/ and regenerates the site's archive.html via its
-    gen_archive.py when present. Each (source, account) folder is written
-    independently, so exports from different machines never touch each
- other's files.
+    masterblocks,watermark,models3d}/ and regenerates the site's archive.html
+    and 3d-data.js via gen_archive.py / gen_models.py when present. Each
+    (source, account) folder is written independently, so exports from different
+    machines never touch each other's files.
     """
     src = sanitize_folder_name(source_name)
     account = sanitize_folder_name(str(manifest["source_id"]))
     out_dir = os.path.join(site_repo, "art", "archive", src, account)
     n_p, n_mb = export_watermarked_account(
         paintings, masterblocks, out_dir, watermark, block_web_access=True)
-    archive_html = None
-    gen = os.path.join(site_repo, "gen_archive.py")
-    if os.path.isfile(gen):
-        import subprocess
-        proc = subprocess.run([sys.executable, gen], cwd=site_repo, capture_output=True, text=True)
-        archive_html = proc.stdout.strip() or None
-        if proc.returncode != 0:
-            raise RuntimeError(f"gen_archive.py failed: {proc.stderr.strip()}")
+    n_3d = export_masterblocks_3d(masterblocks, out_dir, src, account, watermark)
+    generated = {}
+    for script in ("gen_archive.py", "gen_models.py"):
+        gen = os.path.join(site_repo, script)
+        if os.path.isfile(gen):
+            import subprocess
+            proc = subprocess.run([sys.executable, gen], cwd=site_repo, capture_output=True, text=True)
+            generated[script] = proc.stdout.strip() or None
+            if proc.returncode != 0:
+                raise RuntimeError(f"{script} failed: {proc.stderr.strip()}")
     return {
         "site_repo": site_repo,
         "source": src,
@@ -1406,7 +1481,8 @@ def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, w
         "folder": os.path.relpath(out_dir, site_repo),
         "paintings": n_p,
         "masterblocks": n_mb,
-        "archive_html": archive_html,
+        "models_3d": n_3d,
+        "generated": generated,
     }
 
 
@@ -3884,7 +3960,7 @@ def main():
     up.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks from the bundles")
 
     sp = sub.add_parser("site-export",
-                        help="export watermarked painting/masterblocks PNGs into a pecangoose.art-style site clone")
+                        help="export watermarked PNGs and saved-list 3D models into a pecangoose.art site clone")
     sp.add_argument("--site-repo", required=True, help="path to the site repository clone")
     sp.add_argument("--bundle", default=None, help="existing export bundle (.zip or folder); omit to read local macOS saves")
     sp.add_argument("--data-dir", default=default_data_dir())

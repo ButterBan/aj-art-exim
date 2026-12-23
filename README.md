@@ -420,12 +420,20 @@ python3 aj_art_exim.py site-export --site-repo ../pecangoose.art \
 ```
 
 Each run writes only `<site-repo>/art/archive/<source-name>/<account-id>/`
-(`paintings/`, `masterblocks/`, `watermark/`), then runs the site's
-`gen_archive.py` if present. The `watermark/` directory gets an Apache
-`.htaccess` denying web access to the full-resolution assets. Each (source,
-account) folder is written independently — exports from different machines
-into clones of the same site never overwrite each other's files. Without
-`--bundle` it reads local macOS saves like `export`.
+(`paintings/`, `masterblocks/`, `watermark/`, `models3d/`), then runs the site's
+`gen_archive.py` and `gen_models.py` if present. The `watermark/` directory gets
+an Apache `.htaccess` denying web access to the full-resolution assets. Each
+(source, account) folder is written independently — exports from different
+machines into clones of the same site never overwrite each other's files.
+Without `--bundle` it reads local macOS saves like `export`.
+
+`paintings/` and `masterblocks/` get watermarked PNGs of everything exported
+(also listed on the site's `archive.html`). `models3d/<hash16>/` gets full 3D
+model packages (`.glb`, `.obj`+`.mtl`, `.stl`, `.3mf`, `.usdz`, watermarked
+`preview.png`, and `model.json` voxel data) for saved-list (`in_save_list`)
+MasterBlocks models only. `gen_models.py` merges those into `3d-data.js` by
+appending models whose geometry isn't already in the viewer, keeping existing
+model indices and `?d=N` links unchanged.
 
 **The source name is required and never your real username.** It resolves
 from `--source-name`, then from the gitignored per-clone `local.yaml`:
