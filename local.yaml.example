@@ -1,0 +1,10 @@
+# Per-clone settings for aj_art_exim.py — copy to local.yaml and edit.
+# local.yaml is gitignored; each machine keeps its own.
+#
+# Maps the local macOS username to the public name used in site-export
+# archive paths (art/archive/<source-name>/<account-id>/ on the site).
+# Required for site-export unless --source-name is passed; the tool fails
+# loudly rather than publish your real username.
+
+source_aliases:
+  eleanor: pecangoose

@@ -422,12 +422,22 @@ python3 aj_art_exim.py site-export --site-repo ../pecangoose.art \
 Each run writes only `<site-repo>/art/archive/<source-name>/<account-id>/`
 (`paintings/`, `masterblocks/`, `watermark/`), then runs the site's
 `gen_archive.py` if present. The `watermark/` directory gets an Apache
-`.htaccess` denying web access to the full-resolution assets. `--source-name`
-(default: the current macOS username, sanitized) namespaces the export per
-machine, and each (source, account) folder is written independently —
-exports from different machines into clones of the same site never overwrite
-each other's files. Without `--bundle` it reads local macOS saves like
-`export`.
+`.htaccess` denying web access to the full-resolution assets. Each (source,
+account) folder is written independently — exports from different machines
+into clones of the same site never overwrite each other's files. Without
+`--bundle` it reads local macOS saves like `export`.
+
+**The source name is required and never your real username.** It resolves
+from `--source-name`, then from the gitignored per-clone `local.yaml`:
+
+```yaml
+source_aliases:
+  eleanor: pecangoose
+```
+
+If neither is set, `site-export` fails loudly instead of publishing your
+macOS username. Copy `local.yaml.example` to `local.yaml` on each machine and
+map its username to that machine's public alias.
 
 Output layout:
 - `index.html` — open in any browser for an offline gallery of all paintings,

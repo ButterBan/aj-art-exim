@@ -1262,6 +1262,69 @@ _WINDOWS_RESERVED_NAMES = {
 }
 
 
+def default_local_config_path():
+    """Per-clone settings file; gitignored, so each machine keeps its own."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "local.yaml")
+
+
+def load_local_config(path=None):
+    """Parse the flat YAML subset used by local.yaml: 'key: value' pairs plus
+    one level of nested maps via indentation. Comments (#) and blank lines are
+    ignored. Returns a dict (empty if the file does not exist).
+    """
+    cfg = {}
+    path = path or default_local_config_path()
+    if not os.path.isfile(path):
+        return cfg
+    section = None
+    with open(path, encoding="utf-8") as f:
+        for ln, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].rstrip()
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            text = line.strip()
+            if ":" not in text:
+                raise ValueError(f"{path}:{ln}: expected 'key: value', got {text!r}")
+            key, _, val = text.partition(":")
+            key = key.strip()
+            val = val.strip().strip("'\"")
+            if indent == 0:
+                if val:
+                    cfg[key] = val
+                    section = None
+                else:
+                    cfg[key] = {}
+                    section = key
+            else:
+                if section is None:
+                    raise ValueError(f"{path}:{ln}: nested value without a parent key")
+                cfg[section][key] = val
+    return cfg
+
+
+def resolve_source_name(explicit=None, config_path=None):
+    """Public archive name for this machine's exports.
+
+    Resolution order: --source-name flag, then source_aliases[<macOS username>]
+    in local.yaml. Fails loudly if neither exists, so a real username can
+    never leak into published paths by accident.
+    """
+    if explicit:
+        return sanitize_folder_name(explicit)
+    import getpass
+    user = getpass.getuser()
+    path = config_path or default_local_config_path()
+    aliases = load_local_config(path).get("source_aliases") or {}
+    if user in aliases:
+        return sanitize_folder_name(aliases[user])
+    raise RuntimeError(
+        f"no source alias configured for macOS user '{user}'. "
+        f"Add `source_aliases:  {user}: <public name>` to {path} "
+        f"(see local.yaml.example), or pass --source-name explicitly."
+    )
+
+
 def sanitize_folder_name(name, max_len=64):
     """Make a string safe as a folder name on both macOS and Windows.
 
@@ -3828,7 +3891,7 @@ def main():
     sp.add_argument("--plist", default=default_mac_plist())
     sp.add_argument("--source-id", default=None)
     sp.add_argument("--source-name", default=None,
-                    help="machine/user label for the archive namespace (default: current macOS username)")
+                    help="public archive label (default: source_aliases[<macOS username>] from local.yaml; required)")
     sp.add_argument("--watermark", action="store_true", help="watermark the PNGs (requires --watermark-image/--watermark-logo)")
     sp.add_argument("--watermark-image", default=None,
                     help="required with --watermark: top watermark image (PNG with alpha)")
@@ -3959,8 +4022,7 @@ def main():
             src_strings = read_mac_plist_strings(args.plist)
             sid = args.source_id or detect_source_id(args.data_dir, src_strings)
             manifest, paintings, masterblocks, _ = collect_source_export(args.data_dir, src_strings, sid)
-        import getpass
-        source_name = args.source_name or getpass.getuser()
+        source_name = resolve_source_name(args.source_name)
         watermark = _build_watermark_cfg(args, ap)
         if watermark is None:
             ap.error("site-export requires --watermark (with --watermark-image and --watermark-logo)")
