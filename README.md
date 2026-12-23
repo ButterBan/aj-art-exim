@@ -403,7 +403,9 @@ used; both should be PNGs with alpha. `--watermark-text` defaults to
 export under `watermark/` (original file names) together with
 `watermark.json` (text, opacity, source paths, sha256, timestamp), so a
 watermark file changed on disk later never retroactively alters what an old
-export was marked with.
+export was marked with. `site-export` additionally writes a
+`watermark/.htaccess` denying Apache HTTP access to those assets on the
+deployed site.
 
 ### `site-export` (watermarked art straight into a site clone)
 
@@ -419,11 +421,13 @@ python3 aj_art_exim.py site-export --site-repo ../pecangoose.art \
 
 Each run writes only `<site-repo>/art/archive/<source-name>/<account-id>/`
 (`paintings/`, `masterblocks/`, `watermark/`), then runs the site's
-`gen_archive.py` if present. `--source-name` (default: the current macOS
-username, sanitized) namespaces the export per machine, and each
-(source, account) folder is written independently — exports from different
-machines into clones of the same site never overwrite each other's files.
-Without `--bundle` it reads local macOS saves like `export`.
+`gen_archive.py` if present. The `watermark/` directory gets an Apache
+`.htaccess` denying web access to the full-resolution assets. `--source-name`
+(default: the current macOS username, sanitized) namespaces the export per
+machine, and each (source, account) folder is written independently —
+exports from different machines into clones of the same site never overwrite
+each other's files. Without `--bundle` it reads local macOS saves like
+`export`.
 
 Output layout:
 - `index.html` — open in any browser for an offline gallery of all paintings,

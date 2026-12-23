@@ -1277,12 +1277,14 @@ def sanitize_folder_name(name, max_len=64):
     return s
 
 
-def export_watermarked_account(paintings, masterblocks, out_dir, watermark):
+def export_watermarked_account(paintings, masterblocks, out_dir, watermark, block_web_access=False):
     """Write watermarked painting PNGs and MasterBlocks previews to out_dir.
 
     paintings/masterblocks: the collect_source_export()/read_bundle() structures.
     watermark: dict with image/logo (bytes), text, opacity, and optionally
     image_path/logo_path (recorded in the saved watermark assets).
+    block_web_access: write an Apache .htaccess denying HTTP access to the
+    saved watermark assets (intended for exports published on a web server).
     Returns (paintings_written, masterblocks_written).
     """
     pdir = os.path.join(out_dir, "paintings")
@@ -1308,7 +1310,7 @@ def export_watermarked_account(paintings, masterblocks, out_dir, watermark):
             watermark.get("text", "pecangoose.art"), watermark.get("opacity", 0.5))
         with open(os.path.join(mdir, f"{i:03d}-{name}.png"), "wb") as f:
             f.write(png)
-    _write_watermark_assets(out_dir, watermark)
+    _write_watermark_assets(out_dir, watermark, block_web_access=block_web_access)
     return len(paintings), len(masterblocks)
 
 
@@ -1324,7 +1326,8 @@ def cmd_site_export(site_repo, manifest, paintings, masterblocks, source_name, w
     src = sanitize_folder_name(source_name)
     account = sanitize_folder_name(str(manifest["source_id"]))
     out_dir = os.path.join(site_repo, "art", "archive", src, account)
-    n_p, n_mb = export_watermarked_account(paintings, masterblocks, out_dir, watermark)
+    n_p, n_mb = export_watermarked_account(
+        paintings, masterblocks, out_dir, watermark, block_web_access=True)
     archive_html = None
     gen = os.path.join(site_repo, "gen_archive.py")
     if os.path.isfile(gen):
@@ -3291,13 +3294,14 @@ def _render_wm_text(text, scale, opacity):
     return w, h, buf
 
 
-def _write_watermark_assets(out_dir, watermark):
+def _write_watermark_assets(out_dir, watermark, block_web_access=False):
     """Store the watermark assets and a descriptor inside an export.
 
     Copies the exact image/logo bytes used (under their original file names)
     plus watermark.json (text, opacity, source paths, sha256, timestamp), so a
     later change to the watermark files on disk can't retroactively alter what
-    was applied to this export.
+    was applied to this export. With block_web_access, also writes an Apache
+    .htaccess denying HTTP access to the directory (site-export only).
     """
     wm_dir = os.path.join(out_dir, "watermark")
     os.makedirs(wm_dir, exist_ok=True)
@@ -3327,6 +3331,16 @@ def _write_watermark_assets(out_dir, watermark):
     }
     with open(os.path.join(wm_dir, "watermark.json"), "w", encoding="utf-8") as f:
         json.dump(descriptor, f, indent=2, ensure_ascii=False)
+    if block_web_access:
+        with open(os.path.join(wm_dir, ".htaccess"), "w", encoding="utf-8") as f:
+            f.write("# Deny all direct web access to the watermark assets.\n"
+                    "<IfModule mod_authz_core.c>\n"
+                    "  Require all denied\n"
+                    "</IfModule>\n"
+                    "<IfModule !mod_authz_core.c>\n"
+                    "  Order allow,deny\n"
+                    "  Deny from all\n"
+                    "</IfModule>\n")
     return f"watermark/{img_name}", f"watermark/{logo_name}"
 
 
