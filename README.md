@@ -42,7 +42,11 @@ if Animal Jam disappears.
 
 - `aj_art_exim.py` — Python 3 CLI using **only the standard library** (no pip
   packages needed). Runs on macOS and Windows. Subcommands:
-  `export`, `verify`, `flatten`, `human-export`, `import`.
+  `export`, `export-users`, `verify`, `flatten`, `human-export`, `import`.
+  `export-users` scans `~/Library` and `/Users/*/Library` for Animal Jam data
+  and writes one `<out>/<sanitized macOS username>/<AJ account id>/` bundle per
+  macOS user and AJ account (users whose data is unreadable from the current
+  session are reported, not failed — run it while logged in as that user).
 - `windows-import.ps1` — self-contained PowerShell 5.1+ importer with inline C#
   crypto for Windows machines that **do not have Python installed**.
 - `tools/chart_cache_reader.py` — stdlib-only **read-only** decoder for AJ's cached
@@ -135,6 +139,53 @@ re-encrypts everything on the destination machine. Add `--tracks-only` or
 
 Keep your Mac backups after importing; do not treat an in-game check as a reason
 to delete the originals.
+
+## Backing up every user on a shared Mac (`export-users`)
+
+`export` covers one AJ account (auto-detected, `--source-id` overrides). On a
+shared Mac, `export-users` backs up **every** macOS user and **every** AJ
+account in one run:
+
+```sh
+python3 aj_art_exim.py export-users --out ajpw-backups
+```
+
+It scans `~/Library` and `/Users/*/Library` for
+`Application Support/com.WildWorks.AnimalJam` and
+`Preferences/com.WildWorks.AnimalJam.plist`, then for each macOS user detects
+all numeric AJ account IDs present (from `ArtStudioPainting__v2_<ID>_*`
+filenames and decrypted `MasterblockSaveList` / `MusicSequencerSaveList`
+PlayerPrefs keys) and writes one canonical `aj-art-exim/1` bundle per account:
+
+```
+ajpw-backups/
+  <macOS username>/          # sanitized, e.g. "eleanor"
+    <AJ account id>/         # e.g. "99054512" — one bundle per AJ account
+      manifest.json
+      paintings/  masterblocks/  tracks/  instruments.json
+```
+
+- **Folder naming:** the macOS username forms the user folder; the numeric AJ
+  account ID forms the account folder. The game does not store AJ usernames in
+  readable local data (only `username_set`-style flags), so the account ID is
+  the only reliable per-player identifier.
+- **Sanitization** (`sanitize_folder_name`): characters `<>:"/\|?*` and
+  control characters become `_`; trailing dots and spaces are stripped
+  (Windows); reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`,
+  `COM1`–`COM9`, `LPT1`–`LPT9`) gain a leading underscore; names are capped at
+  64 characters; collisions get `-2`, `-3`, … suffixes. Resulting names are
+  safe on both macOS and Windows.
+- **Permissions:** another macOS user's `~/Library` is typically mode `700` and
+  unreadable from your session. Such users are listed in the JSON report as
+  `inaccessible (run export-users while logged in as this user)` — no data is
+  skipped silently and the run does not fail. Log in as each user (or run the
+  command once per user) to capture their data.
+- **Tracks:** add `--no-tracks` to exclude Music Sequencer tracks.
+
+The per-account bundles are canonical: verify them with
+`python3 aj_art_exim.py verify <bundle dir>` and convert each to open formats
+with `human-export --bundle <bundle dir> --out <folder>` for per-account
+`index.html` galleries.
 
 ### Import behavior and options
 

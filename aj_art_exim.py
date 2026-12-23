@@ -1222,7 +1222,12 @@ class DictPrefsSource:
         return self.mapping.get(name)
 
 
-def detect_source_id(data_dir, source_strings):
+def detect_all_source_ids(data_dir, source_strings):
+    """All numeric AJ account IDs found in paintings and decrypted save lists.
+
+    Returns [(account_id, [painting_count, save_list_count]), ...] sorted by
+    activity (most paintings, then most save lists, first).
+    """
     candidates = {}
     ck = find_source_crypto_key(DictPrefsSource(source_strings))
     id_re = re.compile(rf"^{re.escape(VERSION_PREFIX)}(\d+)_(\d+)$")
@@ -1241,10 +1246,113 @@ def detect_source_id(data_dir, source_strings):
                 sid = kn[:-len(suffix)]
                 if sid.isdigit():
                     candidates.setdefault(sid, [0, 0])[1] += 1
+    return sorted(candidates.items(), key=lambda kv: (kv[1][0], kv[1][1]), reverse=True)
+
+
+def detect_source_id(data_dir, source_strings):
+    candidates = detect_all_source_ids(data_dir, source_strings)
     if not candidates:
         raise RuntimeError("no local ArtStudio or MasterBlocks saves found to auto-detect source ID")
-    best = sorted(candidates.items(), key=lambda kv: (kv[1][0], kv[1][1]), reverse=True)[0]
-    return best[0]
+    return candidates[0][0]
+
+
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_folder_name(name, max_len=64):
+    """Make a string safe as a folder name on both macOS and Windows.
+
+    Strips <>:"/\\|?* and control characters, trailing dots/spaces (Windows),
+    reserved DOS device names, and caps the length.
+    """
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name))
+    s = s.strip(" .") or "user"
+    if s.upper() in _WINDOWS_RESERVED_NAMES:
+        s = "_" + s
+    if len(s) > max_len:
+        s = s[:max_len].rstrip(" .") or "user"
+    return s
+
+
+def cmd_export_users(out_dir, include_tracks=True):
+    """Export every macOS user's local AJ drafts into separate per-user folders.
+
+    Scans ~/Library and /Users/*/Library for Animal Jam data. Each user with
+    data gets <out_dir>/<sanitized macOS username>/<AJ account id>/ bundles.
+    Users whose data is unreadable from this session are reported, not failed.
+    """
+    results = []
+    used_names = set()
+
+    homes = [os.path.expanduser("~")]
+    if os.path.isdir("/Users"):
+        for fn in sorted(os.listdir("/Users")):
+            homes.append(os.path.join("/Users", fn))
+
+    seen = set()
+    for home in homes:
+        real = os.path.realpath(home)
+        if real in seen or not os.path.isdir(home):
+            continue
+        seen.add(real)
+        if os.path.basename(real) in ("Shared", "Guest"):
+            continue
+
+        username = sanitize_folder_name(os.path.basename(real))
+        data_dir = os.path.join(home, "Library", "Application Support", "com.WildWorks.AnimalJam")
+        plist = os.path.join(home, "Library", "Preferences", "com.WildWorks.AnimalJam.plist")
+        entry = {"user": username}
+        if not os.path.isdir(data_dir) and not os.path.isfile(plist):
+            entry["status"] = "no Animal Jam data"
+            results.append(entry)
+            continue
+        if not (os.access(data_dir, os.R_OK) and os.access(plist, os.R_OK)):
+            entry["status"] = "inaccessible (run export-users while logged in as this user)"
+            results.append(entry)
+            continue
+        try:
+            src_strings = read_mac_plist_strings(plist)
+        except Exception as e:
+            entry["status"] = f"unreadable plist: {e}"
+            results.append(entry)
+            continue
+
+        ids = [sid for sid, counts in detect_all_source_ids(data_dir, src_strings) if counts[0] or counts[1]]
+        if not ids:
+            entry["status"] = "no local saves found"
+            results.append(entry)
+            continue
+
+        folder = username
+        n = 2
+        while folder in used_names:
+            folder = f"{username}-{n}"
+            n += 1
+        used_names.add(folder)
+
+        accounts = []
+        for sid in ids:
+            try:
+                manifest, paintings, masterblocks, tracks = collect_source_export(data_dir, src_strings, sid)
+                if not include_tracks:
+                    tracks = []
+                    manifest["tracks"] = []
+                write_bundle(os.path.join(out_dir, folder, sid), manifest, paintings, masterblocks, tracks)
+                accounts.append({
+                    "source_id": sid,
+                    "paintings": len(paintings),
+                    "masterblocks": len(masterblocks),
+                    "tracks": len(tracks),
+                })
+            except Exception as e:
+                accounts.append({"source_id": sid, "error": str(e)})
+        entry.update(status="exported", folder=os.path.join(out_dir, folder), accounts=accounts)
+        results.append(entry)
+
+    return results
 
 
 def decode_key_map(source_strings, ck_b64):
@@ -1997,17 +2105,26 @@ def render_masterblocks_preview(obj, width=960, height=760):
     sin30 = 0.5
 
     def proj(x, y, z):
-        return ((x - z) * cos30, (x + z) * sin30 - y)
+        # Front view: orthographic viewer toward (-x, +y, +z) in raw AJ
+        # coordinates, with screen axes as a proper (non-mirrored) camera:
+        # right = -(x+z), down = (-x-2y+z)/2, so right x down points away
+        # from the viewer. This matches the game's facing of the model.
+        return (-(x + z) * cos30, (-x + z) * sin30 - y)
 
     blocks = []
+    cells = {}
     for i, pos in enumerate(positions):
         x, y, z = float(pos["x"]), float(pos["y"]), float(pos["z"])
         if i < len(colors):
             c = colors[i]
             rgb = (int(c.get("r", 200)), int(c.get("g", 200)), int(c.get("b", 200)))
+            opaque = int(c.get("a", 255)) >= 255
         else:
             rgb = (200, 200, 200)
+            opaque = True
         blocks.append((x, y, z, rgb))
+        if opaque:
+            cells[(x, y, z)] = True
 
     if not blocks:
         return write_png_rgba(width, height, canvas)
@@ -2032,18 +2149,22 @@ def render_masterblocks_preview(obj, width=960, height=760):
         sx, sy = proj(x, y, z)
         return (sx * scale + off_x, sy * scale + off_y)
 
-    blocks.sort(key=lambda b: (0.866 * (b[0] + 0.5) + 1.0 * (b[1] + 0.5) + 0.866 * (b[2] + 0.5)))
+    # Painter order far-to-near: orthographic view axis is (-1, +1, +1), so
+    # depth toward the viewer is -x + y + z (ascending = far first).
+    blocks.sort(key=lambda b: -(b[0] + 0.5) + (b[1] + 0.5) + (b[2] + 0.5))
 
     for x, y, z, (r, g, b) in blocks:
-        # +x side face
-        pts = [p2d(x + 1, y, z), p2d(x + 1, y + 1, z), p2d(x + 1, y + 1, z + 1), p2d(x + 1, y, z + 1)]
-        _fill_quad(canvas, width, height, pts, (int(r * 0.78), int(g * 0.78), int(b * 0.78)))
-        # +z side face
-        pts = [p2d(x, y, z + 1), p2d(x + 1, y, z + 1), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
-        _fill_quad(canvas, width, height, pts, (int(r * 0.60), int(g * 0.60), int(b * 0.60)))
-        # top face (y + 1)
-        pts = [p2d(x, y + 1, z), p2d(x + 1, y + 1, z), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
-        _fill_quad(canvas, width, height, pts, (r, g, b))
+        # Only draw faces exposed to air, on the viewer side (-x, +y, +z).
+        # Buried or back-facing faces would leak as triangles where neighbors overpaint.
+        if (x - 1, y, z) not in cells:
+            pts = [p2d(x, y, z), p2d(x, y + 1, z), p2d(x, y + 1, z + 1), p2d(x, y, z + 1)]
+            _fill_quad(canvas, width, height, pts, (int(r * 0.78), int(g * 0.78), int(b * 0.78)))
+        if (x, y, z + 1) not in cells:
+            pts = [p2d(x, y, z + 1), p2d(x + 1, y, z + 1), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
+            _fill_quad(canvas, width, height, pts, (int(r * 0.60), int(g * 0.60), int(b * 0.60)))
+        if (x, y + 1, z) not in cells:
+            pts = [p2d(x, y + 1, z), p2d(x + 1, y + 1, z), p2d(x + 1, y + 1, z + 1), p2d(x, y + 1, z + 1)]
+            _fill_quad(canvas, width, height, pts, (r, g, b))
 
     return write_png_rgba(width, height, canvas)
 
@@ -2754,7 +2875,7 @@ void main() {
   const gridChk = document.getElementById('mb-grid');
   const bgInput = document.getElementById('mb-bg');
 
-  let curIdx = 0, yaw = 0.65, pitch = 0.48, dist = 40;
+  let curIdx = 0, yaw = Math.PI + 0.65, pitch = 0.48, dist = 40;
   let target = [0, 5, 0], drag = null;
   const defaultBg = '#f2f4f8';
 
@@ -2818,7 +2939,7 @@ void main() {
   }
 
   function resetView() {
-    yaw = 0.65; pitch = 0.48;
+    yaw = Math.PI + 0.65; pitch = 0.48;
     const maxSpan = cur ? Math.max(cur.span[0], cur.span[1], cur.span[2], 6) : 20;
     target = [0, cur ? cur.span[1]*0.5 : 5, 0];
     dist = maxSpan * 2.1;
@@ -3389,6 +3510,10 @@ def main():
                     help="comma-separated MasterBlocks 3D/D3 outputs (default: all of " +
                          ", ".join(DEFAULT_MB_FORMAT_CHOICES) + "; pass 'none' for original JSON+PNG only)")
 
+    up = sub.add_parser("export-users", help="export every macOS user's local drafts into separate per-user folders")
+    up.add_argument("--out", required=True, help="output directory; one sanitized subfolder per macOS user")
+    up.add_argument("--no-tracks", action="store_true", help="exclude Music Sequencer tracks from the bundles")
+
     ip = sub.add_parser("import", help="import an export bundle into Windows Play Wild")
     ip.add_argument("bundle")
     ip.add_argument("--target-id", default=None)
@@ -3434,6 +3559,10 @@ def main():
             "tracks_in_save_list": n_t_listed,
             "tracks_unlisted_also_exported": n_t_extra,
         }, indent=2))
+
+    elif args.cmd == "export-users":
+        results = cmd_export_users(args.out, include_tracks=not args.no_tracks)
+        print(json.dumps({"out": args.out, "users": results}, indent=2))
 
     elif args.cmd == "verify":
         manifest, paintings, masterblocks, tracks = read_bundle(args.bundle)
